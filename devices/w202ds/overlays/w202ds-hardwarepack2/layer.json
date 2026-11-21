@@ -58,6 +58,7 @@
           "etc/systemd/network/80-w202-usb.network",
           "etc/systemd/system/serial-getty@ttyGS0.service.d/w202-usb-gadget.conf",
           "etc/modprobe.d/w202-modem-ordered.conf",
+          "usr/lib/systemd/system-sleep/w202-modem",
           "usr/lib/systemd/system-sleep/w202-wcn",
           "etc/systemd/system/w202-wcn-reopen.service.d/20-sleep.conf",
           "usr/lib/reimuks/firmware/audio.sha256",
@@ -71,6 +72,7 @@
         ],
         "executables": [
           "usr/libexec/w202-usb-gadget",
+          "usr/lib/systemd/system-sleep/w202-modem",
           "usr/lib/systemd/system-sleep/w202-wcn",
           "usr/libexec/w202-hall-input",
           "usr/libexec/w202-torch-control"

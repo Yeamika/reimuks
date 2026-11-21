@@ -1,0 +1,55 @@
+#!/bin/sh
+# Quiesce the internal SIPC modem across host sleep without changing NM radio settings.
+set -eu
+
+restore=/run/w202-modem-restore
+policy=${W202_MODEM_SUSPEND_MODE:-quiesce}
+modem() {
+    LC_ALL=C mmcli --timeout=12 -m w202ds-sipc "$@"
+}
+message() {
+    printf 'w202-modem: %s\n' "$*" >&2
+}
+
+case "${1:-}" in
+    pre)
+        case "${2:-}" in suspend|suspend-then-hibernate|hybrid-sleep|hibernate) ;; *) exit 0 ;; esac
+        if [ -r /etc/default/w202-modem-runtime ]; then
+            . /etc/default/w202-modem-runtime
+            policy=${W202_MODEM_SUSPEND_MODE:-$policy}
+        fi
+        [ "$policy" = quiesce ] || exit 0
+        [ ! -e "$restore" ] || exit 0
+        systemctl --quiet is-active ModemManager.service || exit 0
+        info=$(modem -K 2>/dev/null) || exit 0
+        state=$(printf '%s\n' "$info" | awk '$1 == "modem.generic.state" {print $NF}')
+        case "$state" in
+            enabled|searching|registered|connecting|connected|disconnecting) ;;
+            *) exit 0 ;;
+        esac
+
+        umask 077
+        : > "$restore"
+        if modem --disable && modem --set-power-state-low; then
+            # Let delayed SIPA releases and AT events after RF detach settle.
+            sleep 4
+        else
+            message 'could not quiesce the modem before sleep'
+        fi
+        ;;
+    post)
+        [ -e "$restore" ] || exit 0
+        # A radio the user turned off while we were sleeping should stay off.
+        if [ "$(busctl --timeout=3s get-property org.freedesktop.NetworkManager \
+            /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WwanEnabled 2>/dev/null || :)" = 'b false' ]; then
+            rm -f "$restore"
+            exit 0
+        fi
+        if modem --enable; then
+            rm -f "$restore"
+        else
+            message 'could not reenable the modem after sleep'
+            exit 1
+        fi
+        ;;
+esac

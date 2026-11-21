@@ -2,3 +2,6 @@
 W202_MODEM_STATE=/var/lib/w202ds/modem-runtime
 W202_MODEM_BOOT_PREPARE=1
 W202_MODEM_FIRMWARE_DIR=/usr/lib/firmware/w202ds/modem
+
+# Use keep to leave cellular RF enabled during system sleep.
+W202_MODEM_SUSPEND_MODE=quiesce
