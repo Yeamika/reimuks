@@ -83,7 +83,9 @@ enter_closed() {
 
 enter_open() {
     closed_since=''
-    if [ "$display_was_off" -eq 1 ]; then
+    # A service restart can happen while the lid is already open. Restore DPMS
+    # in that case as well; there was no closed transition to set the flag.
+    if [ "$display_was_off" -eq 1 ] || [ "$(display_dpms 2>/dev/null || printf 'On\n')" = Off ]; then
         display_on || log 'failed to restore the Niri display'
         display_was_off=0
     fi
@@ -95,6 +97,8 @@ last_closed=0
 if is_closed; then
     last_closed=1
     enter_closed
+else
+    enter_open
 fi
 
 while :; do
