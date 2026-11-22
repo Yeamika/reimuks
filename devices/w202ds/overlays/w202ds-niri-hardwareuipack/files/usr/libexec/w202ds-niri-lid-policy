@@ -1,0 +1,136 @@
+#!/bin/sh
+set -eu
+
+HALL_SOURCE=${W202DS_HALL_SOURCE:-/sys/devices/platform/soc/soc:hall_sensor/active}
+SUSPEND_DELAY=${W202DS_LID_SUSPEND_DELAY_SEC:-600}
+POLL_INTERVAL=${W202DS_LID_POLL_INTERVAL_SEC:-0.2}
+STATE_DIR=/run/w202ds-niri-lid
+AP_UUID_FILE=$STATE_DIR/ap-uuid
+
+mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR"
+
+log() {
+    logger -t w202ds-niri-lid -- "$*" 2>/dev/null || :
+}
+
+is_closed() {
+    value=$(cat "$HALL_SOURCE" 2>/dev/null || printf '0\n')
+    [ "$value" = 1 ]
+}
+
+display_dpms() {
+    set -- /sys/class/drm/card*-DSI-*/dpms
+    [ "$#" -eq 1 ] && [ -r "$1" ] || return 1
+    cat "$1"
+}
+
+display_off() {
+    [ "$(display_dpms 2>/dev/null || printf 'Off\n')" = On ] || return 1
+    [ -x /usr/libexec/reimuks-display-toggle ] || return 1
+    /usr/libexec/reimuks-display-toggle >/dev/null 2>&1 || return 1
+}
+
+display_on() {
+    [ "$(display_dpms 2>/dev/null || printf 'On\n')" = Off ] || return 0
+    [ -x /usr/libexec/reimuks-display-toggle ] || return 1
+    /usr/libexec/reimuks-display-toggle >/dev/null 2>&1
+}
+
+remember_ap() {
+    connection=$(nmcli -g GENERAL.CONNECTION device show wlan0 2>/dev/null || :)
+    case "$connection" in
+        ''|'--') return 0 ;;
+    esac
+    mode=$(nmcli -g 802-11-wireless.mode connection show "$connection" 2>/dev/null || :)
+    [ "$mode" = ap ] || return 0
+    uuid=$(nmcli -g connection.uuid connection show "$connection" 2>/dev/null || :)
+    case "$uuid" in
+        ''|'--') return 0 ;;
+    esac
+    printf '%s\n' "$uuid" > "$AP_UUID_FILE"
+    log "remembered AP connection $uuid"
+}
+
+restore_ap() {
+    [ -s "$AP_UUID_FILE" ] || return 0
+    uuid=$(cat "$AP_UUID_FILE")
+    attempt=0
+    while [ "$attempt" -lt 90 ]; do
+        if [ -d /sys/class/net/wlan0 ] &&
+           timeout 10 nmcli connection up uuid "$uuid" ifname wlan0 >/dev/null 2>&1; then
+            log "restored AP connection $uuid"
+            rm -f "$AP_UUID_FILE"
+            return 0
+        fi
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+    log "could not restore AP connection $uuid after resume"
+    return 1
+}
+
+closed_since=''
+display_was_off=0
+
+enter_closed() {
+    remember_ap
+    display_off || log 'display was already off or could not be blanked'
+    display_was_off=1
+    closed_since=$(date +%s)
+    log "lid closed; display off, suspend scheduled in ${SUSPEND_DELAY}s"
+}
+
+enter_open() {
+    closed_since=''
+    if [ "$display_was_off" -eq 1 ]; then
+        display_on || log 'failed to restore the Niri display'
+        display_was_off=0
+    fi
+    rm -f "$AP_UUID_FILE"
+    log 'lid opened; suspend cancelled'
+}
+
+last_closed=0
+if is_closed; then
+    last_closed=1
+    enter_closed
+fi
+
+while :; do
+    current_closed=0
+    if is_closed; then
+        current_closed=1
+    fi
+
+    if [ "$current_closed" -ne "$last_closed" ]; then
+        if [ "$current_closed" -eq 1 ]; then
+            enter_closed
+        else
+            enter_open
+        fi
+        last_closed=$current_closed
+    fi
+
+    if [ "$current_closed" -eq 1 ] && [ -n "$closed_since" ]; then
+        now=$(date +%s)
+        if [ "$now" -ge $((closed_since + SUSPEND_DELAY)) ]; then
+            closed_since=''
+            log 'lid remained closed; entering suspend'
+            if systemctl suspend; then
+                restore_ap || :
+            else
+                log 'system suspend request failed; retrying after delay'
+            fi
+            if is_closed; then
+                display_off || log 'display was already off or could not be blanked after resume'
+                display_was_off=1
+                closed_since=$(date +%s)
+            else
+                enter_open
+                last_closed=0
+            fi
+        fi
+    fi
+    sleep "$POLL_INTERVAL"
+done

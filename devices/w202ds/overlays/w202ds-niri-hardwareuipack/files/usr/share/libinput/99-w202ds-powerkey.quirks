@@ -1,0 +1,5 @@
+[W202DS gpio-keys power key handled by reimuks-powerkey]
+MatchName=gpio-keys
+MatchVendor=0x0001
+MatchProduct=0x0001
+AttrEventCode=-KEY_POWER;

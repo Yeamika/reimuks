@@ -1,0 +1,29 @@
+[Unit]
+Description=Start the Niri desktop on W202DS
+Wants=systemd-logind.service systemd-user-sessions.service
+After=systemd-logind.service systemd-user-sessions.service getty@tty7.service
+Conflicts=getty@tty7.service
+ConditionFileIsExecutable=/usr/bin/niri-session
+
+[Service]
+Type=exec
+User=reimuks
+WorkingDirectory=/home/reimuks
+PAMName=login
+TTYPath=/dev/tty7
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVTDisallocate=yes
+Environment=XDG_SEAT=seat0 XDG_VTNR=7 XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_DESKTOP=niri XDG_CURRENT_DESKTOP=niri
+TimeoutStartSec=25s
+TimeoutStopSec=15s
+ExecStartPre=+/bin/sh -ec 'until /usr/bin/grep -qx 1 /sys/devices/platform/w202-r6p0-lk-dsi/display_ready 2>/dev/null; do /usr/bin/sleep 0.25; done; exec /usr/bin/chvt 7'
+ExecStart=/usr/bin/niri-session
+ExecStop=-+/usr/bin/systemctl --user --machine=reimuks@.host stop niri.service
+ExecStopPost=-+/bin/sh -c 'if /usr/bin/grep -qx tty7 /sys/class/tty/tty0/active; then exec /usr/bin/chvt 1; fi'
+
+[Install]
+WantedBy=graphical.target

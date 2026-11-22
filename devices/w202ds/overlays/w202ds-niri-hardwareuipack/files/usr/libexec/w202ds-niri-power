@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+
+session=$(loginctl show-seat seat0 --property=ActiveSession --value)
+[ -n "$session" ] || exit 0
+[ "$(loginctl show-session "$session" --property=Type --value)" = wayland ] || exit 0
+uid=$(loginctl show-session "$session" --property=User --value)
+case "$uid" in ''|*[!0-9]*|0) exit 0 ;; esac
+name=$(id -nu "$uid")
+runtime=/run/user/$uid
+
+desktop() {
+    runuser -u "$name" -- /usr/bin/env \
+        XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" "$@"
+}
+
+env=$(desktop /usr/bin/systemctl --user show-environment)
+socket=$(printf '%s\n' "$env" | sed -n 's/^NIRI_SOCKET=//p')
+display=$(printf '%s\n' "$env" | sed -n 's/^WAYLAND_DISPLAY=//p')
+case "$socket" in "$runtime"/niri.*.sock) ;; *) exit 0 ;; esac
+[ -S "$socket" ] || exit 0
+
+niri() {
+    desktop /usr/bin/env NIRI_SOCKET="$socket" \
+        /usr/bin/timeout 3 /usr/bin/niri msg action "$@"
+}
+
+case "${0##*/}" in
+    reimuks-display-toggle)
+        set -- /sys/class/drm/card*-DSI-*/dpms
+        [ "$#" -eq 1 ] && [ -r "$1" ] || exit 1
+        case "$(cat "$1")" in
+            On) niri power-off-monitors ;;
+            Off|Standby|Suspend) niri power-on-monitors ;;
+            *) exit 1 ;;
+        esac
+        ;;
+    reimuks-power-menu)
+        niri power-on-monitors
+        # The desktop menu uses a layer surface, which cannot cover a locked session.
+        [ "$(loginctl show-session "$session" --property=LockedHint --value)" = no ] || exit 0
+        if [ -x /usr/bin/noctalia ] && desktop /usr/bin/env WAYLAND_DISPLAY="$display" \
+            /usr/bin/timeout 3 /usr/bin/noctalia msg panel-open session; then
+            exit 0
+        fi
+        niri spawn-sh '
+            choice=$(printf "%s\n" "Suspend" "Restart" "Power off" | /usr/bin/fuzzel --dmenu --prompt "Power: ") || exit 0
+            case "$choice" in
+                Suspend) exec /usr/bin/systemctl suspend ;;
+                Restart) exec /usr/bin/systemctl reboot ;;
+                "Power off") exec /usr/bin/systemctl poweroff ;;
+            esac
+        '
+        ;;
+    *) exit 2 ;;
+esac

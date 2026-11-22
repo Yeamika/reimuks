@@ -1,0 +1,15 @@
+[Unit]
+Description=W202DS Niri lid display and delayed suspend policy
+Wants=w202-hall-input.service NetworkManager.service
+After=w202-hall-input.service NetworkManager.service systemd-user-sessions.service
+ConditionPathExists=/sys/devices/platform/soc/soc:hall_sensor/active
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/w202ds-niri-lid-policy
+ExecStart=/usr/libexec/w202ds-niri-lid-policy
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

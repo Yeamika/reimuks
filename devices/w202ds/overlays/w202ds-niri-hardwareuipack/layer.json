@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "w202ds-niri-hardwareuipack",
+  "kind": "desktop-adaptation",
+  "package": "package.py",
+  "policies": {
+    "board-profile": {
+      "files": ["files"],
+      "services": {
+        "graphical.target.wants/w202ds-niri-display.service": "w202ds-niri-display.service",
+        "multi-user.target.wants/w202ds-niri-lid-policy.service": "w202ds-niri-lid-policy.service",
+        "multi-user.target.wants/reimuks-powerkey.service": "reimuks-powerkey.service"
+      }
+    }
+  }
+}
