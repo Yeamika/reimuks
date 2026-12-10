@@ -8,13 +8,15 @@ NATIVE_INCLUDE := $(dir $(NATIVE_HEADER))
 OUT ?= $(shell $(PYTHON) "$(REPO)/scripts/output_paths.py" --board w202ds)/device-controls
 CPPFLAGS += -I$(NATIVE_INCLUDE) -Isource
 CFLAGS ?= -std=gnu11 -Os -Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation
-PROGRAMS := w202-usb-settings w202-device-controls w202-gnss-control w202-bluetooth-state w202-tablet-resync w202-hotspot-switch w202-hotspot-scan w202-wifi-recover
+PROGRAMS := w202-usb-settings w202-device-controls w202-camera-control w202-gnss-control w202-bluetooth-state w202-tablet-resync w202-hotspot-switch w202-hotspot-scan w202-wifi-recover
 .PHONY: all stage
 all: $(addprefix $(OUT)/bin/,$(PROGRAMS))
 $(OUT)/bin:
 	mkdir -p "$@"
-$(OUT)/bin/w202-device-controls: source/controls.c source/network.c source/controls.h source/bus.h $(NATIVE_HEADER) | $(OUT)/bin
+$(OUT)/bin/w202-device-controls: source/controls.c source/network.c source/controls.h source/bus.h source/camera-gate.h $(NATIVE_HEADER) | $(OUT)/bin
 	$(CC) $(CPPFLAGS) $(CFLAGS) source/controls.c source/network.c $(LDFLAGS) -o "$@"
+$(OUT)/bin/w202-camera-control: source/camera-control.c source/camera-gate.h $(NATIVE_HEADER) | $(OUT)/bin
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o "$@"
 $(OUT)/bin/w202-gnss-control: source/gnss-control.c $(NATIVE_HEADER) | $(OUT)/bin
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o "$@"
 $(OUT)/bin/w202-tablet-resync: source/tablet-resync.c $(NATIVE_HEADER) | $(OUT)/bin

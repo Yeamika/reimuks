@@ -137,6 +137,7 @@
           "executables": [
             "w202-usb-settings",
             "w202-device-controls",
+            "w202-camera-control",
             "w202-gnss-control",
             "w202-bluetooth-state",
             "w202-tablet-resync",

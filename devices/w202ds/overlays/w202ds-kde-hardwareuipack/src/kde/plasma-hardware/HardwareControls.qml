@@ -119,7 +119,7 @@ ColumnLayout {
     onVisibleChanged: if (visible) request("status")
     Component.onCompleted: request("status")
         GridLayout {
-            columns: root.powerControls ? 2 : 7
+            columns: root.powerControls ? 2 : 9
             Layout.fillWidth: true
             rowSpacing: Kirigami.Units.smallSpacing
             Repeater {
@@ -130,6 +130,8 @@ ColumnLayout {
                     {key: "cellular", name: "5G", icon: "network-mobile-100"},
                     {key: "wifi", name: "Wi-Fi", icon: "network-wireless"},
                     {key: "bluetooth", name: "蓝牙", icon: "preferences-system-bluetooth"},
+                    {key: "camera-front", name: i18n("前置摄像头"), icon: "camera-video-symbolic"},
+                    {key: "camera-rear", name: i18n("后置摄像头"), icon: "camera-photo-symbolic"},
                     {key: "gnss", name: "GNSS", icon: "gps"},
                     {key: "tablet", name: "平板模式", icon: "input-tablet"},
                     {key: "rotation", name: "自动旋转", icon: "rotation-allowed"},
