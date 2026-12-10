@@ -1,0 +1,7 @@
+[Unit]
+Description=Select W202DS keyboard input method for the current mode
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/w202-input-mode

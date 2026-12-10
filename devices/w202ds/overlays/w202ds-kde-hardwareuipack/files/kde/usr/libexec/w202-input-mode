@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+maliit=/usr/share/applications/com.github.maliit.keyboard.desktop
+ibus=/usr/share/applications/org.freedesktop.IBus.Panel.Wayland.Gtk3.desktop
+mode=$(busctl --user get-property org.kde.KWin /org/kde/KWin org.kde.KWin.TabletModeManager tabletMode)
+case "$mode" in
+    'b true') method=$maliit ;;
+    'b false') method=$ibus ;;
+    *) exit 1 ;;
+esac
+current=$(kreadconfig6 --file kwinrc --group Wayland --key InputMethod)
+case "$current" in
+    "$maliit"|"$ibus") ;;
+    *) exit 0 ;;
+esac
+test -r "$method"
+
+set_default() {
+    if [ -z "$(dconf read "$1/$3")" ]; then
+        gsettings set "$2" "$3" "$4"
+    fi
+}
+
+if [ "$method" = "$maliit" ]; then
+    set_default /org/maliit/keyboard/maliit org.maliit.keyboard.maliit enabled-languages "['en', 'zh-hans']"
+    set_default /org/maliit/keyboard/maliit org.maliit.keyboard.maliit active-language "'zh-hans'"
+else
+    set_default /org/freedesktop/ibus/general org.freedesktop.ibus.general preload-engines "['xkb:us::eng', 'libpinyin']"
+    set_default /org/freedesktop/ibus/general/hotkey org.freedesktop.ibus.general.hotkey triggers "['<Control>space']"
+    set_default /org/freedesktop/ibus/panel org.freedesktop.ibus.panel show-icon-on-systray true
+    set_default /org/freedesktop/ibus/panel org.freedesktop.ibus.panel show-im-name true
+fi
+
+if [ "$method" != "$current" ]; then
+    kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod "$method"
+fi
+busctl --user set-property org.kde.KWin /VirtualKeyboard org.kde.kwin.VirtualKeyboard enabled b true

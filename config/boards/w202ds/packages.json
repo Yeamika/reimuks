@@ -54,6 +54,10 @@
       "depends": [
         "reimuks-w202ds-de-compat",
         "reimuks-de-kde",
+        "ibus",
+        "ibus-libpinyin",
+        "dconf-cli",
+        "libglib2.0-bin",
         "libkf6coreaddons6",
         "libkf6screen8",
         "libksysguardsystemstats2",

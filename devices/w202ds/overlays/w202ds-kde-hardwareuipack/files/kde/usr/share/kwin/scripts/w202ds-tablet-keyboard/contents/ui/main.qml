@@ -7,26 +7,29 @@ Item {
     id: root
 
     function syncKeyboard() {
-        const enabled = Kirigami.Settings.tabletMode;
         const reply = DBus.SessionBus.asyncCall({
-            service: "org.kde.KWin",
-            path: "/VirtualKeyboard",
-            iface: "org.freedesktop.DBus.Properties",
-            member: "Set",
-            arguments: ["org.kde.kwin.VirtualKeyboard", "enabled", new DBus.variant(enabled)]
+            service: "org.freedesktop.systemd1",
+            path: "/org/freedesktop/systemd1",
+            iface: "org.freedesktop.systemd1.Manager",
+            member: "RestartUnit",
+            arguments: ["w202-input-mode.service", "replace"]
         });
         reply.finished.connect(function () {
             if (reply.isError) {
-                console.warn("W202DS virtual keyboard:", reply.error.message);
-            } else {
-                console.info("W202DS virtual keyboard enabled:", enabled);
+                console.warn("W202DS input method:", reply.error.message);
             }
         });
     }
 
-    Component.onCompleted: syncKeyboard()
+    Timer {
+        id: syncTimer
+        interval: 150
+        onTriggered: root.syncKeyboard()
+    }
+
+    Component.onCompleted: syncTimer.start()
     Connections {
         target: Kirigami.Settings
-        function onTabletModeChanged() { root.syncKeyboard(); }
+        function onTabletModeChanged() { syncTimer.restart(); }
     }
 }
