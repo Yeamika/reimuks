@@ -10,16 +10,30 @@ PC.ItemDelegate {
     property var power: ({})
     property bool requestInFlight: false
     property bool changing: false
+    property bool pollingEnabled: true
     property int requestSerial: 0
     property string deferredAction: ""
     property string currentAction: ""
     property string message: ""
     readonly property var modes: ["auto", "pps", "pd9v", "pd5v", "bc1.2"]
+    readonly property var resetIntervals: [0, 10, 30, 60]
+    readonly property bool pdFault: !!power.pd_fault && power.pd_fault !== "none"
+    readonly property int resetIntervalIndex: resetIntervals.indexOf(power.pd_auto_reset_seconds)
     background.visible: highlighted
     highlighted: activeFocus
     hoverEnabled: false
     function measure(value, unit) {
         return typeof value === "number" ? (value / 1000000).toFixed(2) + " " + unit : i18n("不可用");
+    }
+    function faultText(reason) {
+        switch (reason) {
+        case "hard-reset-budget-exhausted":
+            return i18n("PD 硬复位次数已用尽");
+        case "previous-tx-incomplete":
+            return i18n("PD 消息发送未完成");
+        default:
+            return reason;
+        }
     }
     function request(action) {
         if (requestInFlight) {
@@ -56,9 +70,13 @@ PC.ItemDelegate {
             }
         }
     }
-    Timer { interval: 4000; repeat: true; running: root.visible; onTriggered: root.request("status") }
-    onVisibleChanged: if (visible) request("status")
-    Component.onCompleted: request("status")
+    Timer {
+        interval: 4000
+        repeat: true
+        triggeredOnStart: true
+        running: root.pollingEnabled && root.visible
+        onTriggered: root.request("status")
+    }
     contentItem: RowLayout {
         spacing: Kirigami.Units.gridUnit
         KSvg.SvgItem {
@@ -129,6 +147,38 @@ PC.ItemDelegate {
                 }
                 DetailLabel { text: i18n("协商电压 / 电流上限") }
                 DetailLabel { text: root.power.power_role === "sink" && root.power.input_online === true ? root.measure(root.power.contract_voltage_uv, "V") + " / " + root.measure(root.power.contract_current_ua, "A") : "— / —" }
+                DetailLabel { text: i18n("PD 故障") }
+                DetailLabel {
+                    color: root.pdFault ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                    text: {
+                        if (root.pdFault) {
+                            const reason = root.faultText(root.power.pd_fault);
+                            return root.power.pd_auto_reset_pending ? i18n("%1（等待自动复位）", reason) : reason;
+                        }
+                        if (root.power.pd_last_fault && root.power.pd_last_fault !== "none")
+                            return i18n("上次 %1", root.faultText(root.power.pd_last_fault));
+                        return root.power.pd_fault === "none" ? i18n("无") : i18n("不可用");
+                    }
+                }
+                DetailLabel { text: i18n("自动复位") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    PC.ComboBox {
+                        Layout.fillWidth: true
+                        model: [i18n("关"), i18n("10 秒"), i18n("30 秒"), i18n("1 分钟")]
+                        currentIndex: root.resetIntervalIndex
+                        enabled: !root.changing && root.resetIntervalIndex >= 0
+                        onActivated: index => {
+                            root.request("pd-auto-reset-" + root.resetIntervals[index]);
+                            currentIndex = Qt.binding(() => root.resetIntervalIndex);
+                        }
+                    }
+                    PC.Button {
+                        text: i18n("复位 PD")
+                        enabled: !root.changing && root.power.pd_reset_available === true
+                        onClicked: root.request("pd-reset")
+                    }
+                }
                 DetailLabel { text: i18n("充电分离") }
                 PC.CheckBox {
                     text: i18n("外部供电，停止给电池充电")

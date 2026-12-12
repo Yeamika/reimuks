@@ -154,7 +154,8 @@ else:
         self.assertFalse(v['capabilities']['fast']['available'])
 
     def test_unknown_and_session_actions_do_not_run_commands(self):
-        for action in ('tablet-on', 'rotation-off', 'torch-9', 'wifi-maybe', 'bad-on'):
+        for action in ('tablet-on', 'rotation-off', 'torch-9', 'wifi-maybe',
+                       'bad-on', 'pd-auto-reset-20'):
             p, v = self.run_control('controls', action)
             self.assertNotEqual(p.returncode, 0)
             self.assertFalse(v['ok'])
@@ -162,7 +163,10 @@ else:
 
     def test_fixed_helper_dispatch_and_authorization_failure(self):
         for action, command in [('gnss-on','start'),('separation-on','charge-inhibit'),
-                                ('torch-8','8'),('mode-pps','mode-pps')]:
+                                ('torch-8','8'),('mode-pps','mode-pps'),
+                                ('pd-reset','pd-reset'),
+                                *((f'pd-auto-reset-{seconds}', f'pd-auto-reset-{seconds}')
+                                  for seconds in (0, 10, 30, 60))]:
             self.log.unlink(missing_ok=True)
             p, v = self.run_control('controls', action)
             self.assertEqual(p.returncode, 0)
@@ -174,6 +178,45 @@ else:
         p, v=self.run_control('controls','gnss-on')
         self.assertNotEqual(p.returncode,0)
         self.assertFalse(v['ok'])
+
+    def test_native_pd_status_and_reset_commands(self):
+        port = self.path/'sys/class/typec/port0'
+        controller = port/'device'
+        controller.mkdir(parents=True)
+        (port/'port_type').write_text('[dual] source sink\n')
+        (controller/'controller_state').write_text(
+            'active=1 fault=hard-reset-budget-exhausted last_fault=irq-error '
+            'reset_available=1 auto_reset_pending=1\n')
+        interval = controller/'pd_auto_reset_seconds'
+        interval.write_text('10\n')
+        reset = controller/'pd_reset'
+        reset.write_text('')
+        self.env['W202_RUNTIME_ROOT'] = str(self.path)
+        self.env['W202_TEST_ROOT'] = '0'
+        p, value = self.run_control('power', 'status')
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(value['pd_fault'], 'hard-reset-budget-exhausted')
+        self.assertEqual(value['pd_last_fault'], 'irq-error')
+        self.assertTrue(value['pd_reset_available'])
+        self.assertTrue(value['pd_auto_reset_pending'])
+        self.assertEqual(value['pd_auto_reset_seconds'], 10)
+        p, _ = self.run_control('power', 'pd-reset')
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(reset.read_text(), '')
+        self.env['W202_TEST_ROOT'] = '1'
+        for seconds in (0, 10, 30, 60):
+            p, value = self.run_control('power', f'pd-auto-reset-{seconds}')
+            self.assertEqual(p.returncode, 0)
+            self.assertEqual(value['pd_auto_reset_seconds'], seconds)
+        p, _ = self.run_control('power', 'pd-reset')
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(reset.read_text(), '1')
+        interval.unlink()
+        p, value = self.run_control('power', 'status')
+        self.assertIsNone(value['pd_auto_reset_seconds'])
+        p, value = self.run_control('power', 'pd-auto-reset-30')
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('unavailable', value['error'])
 
     def test_kde_keeps_shared_fields_and_session_state(self):
         _, self.state['shared'] = self.run_control('controls','status')
@@ -323,7 +366,10 @@ else:
             self.env['W202_SYSFS_ROOT']=str(fixture.sysfs)
             p,v=self.run_control('power','status')
             self.assertEqual(p.returncode,0)
-            self.assertEqual(v,fixture.control.status(),change)
+            expected = fixture.control.status()
+            expected.update(pd_fault=None, pd_last_fault=None, pd_auto_reset_seconds=None,
+                            pd_reset_available=False, pd_auto_reset_pending=False)
+            self.assertEqual(v, expected, change)
 
     def test_gnss_protocol_session_releases_power_after_signal(self):
         path=DEVICES/'wcn/userspace/gnss/tests/reference_gnss.py'

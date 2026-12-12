@@ -5,7 +5,7 @@ polkit.addRule(function(action, subject) {
         return;
     }
     var command = action.lookup("command_line");
-    if (/^\/usr\/libexec\/w202-power-control (charge-auto|charge-inhibit|fast-on|fast-off|mode-auto|mode-pps|mode-pd9v|mode-pd5v)$/.test(command || "")) {
+    if (/^\/usr\/libexec\/w202-power-control (charge-auto|charge-inhibit|fast-on|fast-off|mode-auto|mode-pps|mode-pd9v|mode-pd5v|pd-reset|pd-auto-reset-(0|10|30|60))$/.test(command || "")) {
         return polkit.Result.YES;
     }
 });

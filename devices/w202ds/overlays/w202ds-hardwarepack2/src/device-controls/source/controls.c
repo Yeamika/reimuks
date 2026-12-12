@@ -27,9 +27,9 @@ char *controls_status(void){struct controls c={0};for(int i=0;i<CONTROL_COUNT;i+
     fprintf(f,"},\"hid\":{\"keyboard\":%s,\"touchpad\":%s},\"power\":%s,\"torch\":%s,\"protocol\":",truth(hid_keyboard),truth(hid_touchpad),c.power?c.power:"{}",c.torch?c.torch:"{}");char *protocol=NULL;if(c.power){if(jparse(&j,c.power))protocol=jtext(&j,jget(&j,0,"protocol"));free(j.v);}json_string(f,protocol?protocol:"");char *usb=helper_status("/usr/libexec/w202-usb-settings");fprintf(f,",\"usb\":%s}",usb?usb:"{}");free(usb);fclose(f);free(protocol);free(c.power);free(c.torch);return out;
 }
 
-static int hid_change(bool on, char **error)
+static int privileged_change(const char *helper, const char *action, char **error)
 {
-    char *args[] = {"/usr/bin/pkexec", HID_HELPER, on ? "start" : "stop", NULL};
+    char *args[] = {"/usr/bin/pkexec", (char *)helper, (char *)action, NULL};
     char *out = NULL;
     int result = run_command(args, 75, &out);
     if (result) {
@@ -45,10 +45,16 @@ static int hid_change(bool on, char **error)
 int controls_change(const char *action,char **error){
     if(!strncmp(action,"usb-",4)){char mode[8],extra;int on,mask;if(sscanf(action,"usb-%7[^-]-%d-%d%c",mode,&on,&mask,&extra)!=3||(strcmp(mode,"auto")&&strcmp(mode,"device")&&strcmp(mode,"host"))||(on!=0&&on!=1)||mask<1||mask>3)return -1;char *a[]={"/usr/bin/pkexec","/usr/libexec/w202-usb-settings",(char*)action,NULL};return run_command(a,90,NULL);}
 
-    const char *mode[]={"mode-auto","mode-pps","mode-pd5v","mode-pd9v"};for(int i=0;i<4;i++)if(!strcmp(action,mode[i])){char *a[]={"/usr/bin/pkexec",POWER,(char*)action,NULL};return run_command(a,75,NULL);}
+    const char *power_actions[] = {
+        "mode-auto", "mode-pps", "mode-pd5v", "mode-pd9v", "pd-reset",
+        "pd-auto-reset-0", "pd-auto-reset-10", "pd-auto-reset-30", "pd-auto-reset-60",
+    };
+    for (size_t i = 0; i < sizeof(power_actions)/sizeof(*power_actions); i++)
+        if (!strcmp(action, power_actions[i]))
+            return privileged_change(POWER, action, error);
     if(!strncmp(action,"torch-",6)&&strlen(action)==7&&action[6]>='0'&&action[6]<='8'){char *a[]={"/usr/bin/pkexec",TORCH_HELPER,(char*)action+6,NULL};return run_command(a,30,NULL);}
     for(int i=0;i<CONTROL_COUNT;i++)for(int on=0;on<=1;on++){char expected[40];snprintf(expected,sizeof(expected),"%s-%s",names[i],on?"on":"off");if(strcmp(action,expected))continue;
-        if(i==HID)return hid_change(on,error);
+        if(i==HID)return privileged_change(HID_HELPER,on?"start":"stop",error);
         if(i<=BLUETOOTH)return network_change(names[i],on);const char *helper=i==GNSS?GNSS_HELPER:i==TORCH?TORCH_HELPER:POWER;
         const char *command=i==GNSS?(on?"start":"stop"):i==FAST?(on?"fast-on":"fast-off"):i==SEPARATION?(on?"charge-inhibit":"charge-auto"):(on?"1":"0");char *a[]={"/usr/bin/pkexec",(char*)helper,(char*)command,NULL};return run_command(a,75,NULL);
     }return -1;
