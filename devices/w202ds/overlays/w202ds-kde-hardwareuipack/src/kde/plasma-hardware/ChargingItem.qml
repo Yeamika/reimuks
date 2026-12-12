@@ -15,7 +15,7 @@ PC.ItemDelegate {
     property string deferredAction: ""
     property string currentAction: ""
     property string message: ""
-    readonly property var modes: ["auto", "pps", "pd9v", "pd5v", "bc1.2"]
+    readonly property var modes: ["auto", "pps", "pd9v", "pd5v"]
     readonly property var resetIntervals: [0, 10, 30, 60]
     readonly property bool pdFault: !!power.pd_fault && power.pd_fault !== "none"
     readonly property int resetIntervalIndex: resetIntervals.indexOf(power.pd_auto_reset_seconds)
@@ -104,7 +104,7 @@ PC.ItemDelegate {
                 DetailLabel { text: i18n("预期模式") }
                 PC.ComboBox {
                     Layout.fillWidth: true
-                    model: ["Auto（默认，最高功率）", "PPS", "PD 9V", "PD 5V", "BC1.2（暂不支持强制选择）"]
+                    model: [i18n("Auto（默认，最高功率）"), "PPS", "PD 9V", "PD 5V"]
                     currentIndex: root.modes.indexOf(root.power.requested_mode || "auto")
                     enabled: !root.changing && (root.power.charging_modes || []).length > 0
                     delegate: PC.ItemDelegate {
@@ -115,7 +115,7 @@ PC.ItemDelegate {
                         enabled: index === 0 || (root.power.charging_modes || []).indexOf(root.modes[index]) >= 0
                     }
                     onActivated: index => {
-                        if (index < 4) root.request("mode-" + root.modes[index]);
+                        root.request("mode-" + root.modes[index]);
                         currentIndex = Qt.binding(() => root.modes.indexOf(root.power.requested_mode || "auto"));
                     }
                 }
@@ -127,10 +127,12 @@ PC.ItemDelegate {
                         root.power.protocol === "PD PPS" ? "PPS" :
                         root.power.protocol === "PD fixed" ? (root.power.active_mode === "pd9v" ? "PD 9V" : root.power.active_mode === "pd5v" ? "PD 5V" : "PD") :
                         ["DCP", "CDP", "SDP"].indexOf(root.power.protocol) >= 0 ? "BC1.2 / " + root.power.protocol :
-                        root.power.protocol === "C" ? i18n("Type-C（未确认 PD）") :
+                        root.power.protocol === "C" ? i18n("Type-C（BC1.2 未确认）") :
                         root.power.protocol === "PD" ? "PD" :
                         root.power.protocol === "PD_PPS" ? "PPS" : i18n("未知")
                 }
+                DetailLabel { text: i18n("自动回退") }
+                DetailLabel { text: i18n("PPS → 固定 PD → 5 V（Type-C / BC1.2）") }
                 DetailLabel { text: i18n("输入电压 / 电流") }
                 DetailLabel {
                     text: root.power.power_role === "sink" && root.power.input_online === true ?
@@ -194,7 +196,7 @@ PC.ItemDelegate {
                 Layout.fillWidth: true
                 font: Kirigami.Theme.smallFont
                 wrapMode: Text.Wrap
-                text: i18n("Auto / PPS 允许驱动协商 PPS，不可用时回退固定 PD。电流上限不是实测电流；实际功率受充电器、温度和电池状态限制。")
+                text: i18n("电流上限取自电源识别或协议协商，实际充电还受温度和电池状态限制。")
                 enabled: false
             }
             PC.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: root.message; visible: text.length > 0 }
