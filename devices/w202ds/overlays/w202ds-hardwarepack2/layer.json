@@ -145,7 +145,9 @@
             "w202-tablet-resync",
             "w202-hotspot-switch",
             "w202-hotspot-scan",
-            "w202-wifi-recover"
+            "w202-wifi-recover",
+            "w202-bluetooth-hid",
+            "w202-bluetooth-hid-control"
           ]
         }
       ],
@@ -156,7 +158,10 @@
           "usr/lib/aarch64-linux-gnu/dri/v4l2_request_drv_video.so",
           "usr/lib/systemd/system/w202-wifi-recover.service",
           "usr/lib/systemd/system/w202-wifi-recover.timer",
-          "usr/lib/systemd/system/w202-hotspot-keep-awake.service"
+          "usr/lib/systemd/system/w202-hotspot-keep-awake.service",
+          "usr/lib/systemd/system/w202-bluetooth-hid.service",
+          "usr/share/polkit-1/actions/org.reimuks.hid.policy",
+          "etc/default/w202-bluetooth-hid"
         ],
         "executables": [
           "usr/libexec/w202-hotspot-keep-awake"

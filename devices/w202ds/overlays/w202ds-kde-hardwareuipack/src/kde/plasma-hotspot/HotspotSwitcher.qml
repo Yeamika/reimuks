@@ -73,6 +73,16 @@ Item {
         operation("radio-off");
     }
 
+    function observeHotspotStopped() {
+        nativeHotspotActive = false;
+        // NetworkManager also deactivates the old connection when restarting
+        // an AP with edited settings. Only a requested stop should turn Wi-Fi off.
+        if (!busy) {
+            configuration.hotspotConnectionPath = "";
+            refresh();
+        }
+    }
+
     function completeOperation(name, result) {
         if (name === "status") {
             if (!busy && result.ok) {
@@ -124,21 +134,12 @@ Item {
             root.nativeHotspotActive = true;
         }
         function onHotspotDisabled() {
-            root.nativeHotspotActive = false;
-            // Verification detects activation failures; do not race its helper lock.
-            if (root.stage === "idle") {
-                root.stage = "restoring";
-                root.operation("radio-off");
-            }
+            root.observeHotspotStopped();
         }
     }
     onAccessPointActiveChanged: {
         if (!accessPointActive && nativeHotspotActive && stage === "idle") {
-            stage = "restoring";
-            nativeHotspotActive = false;
-            configuration.hotspotConnectionPath = "";
-            nmHandler.hotspotDisabled();
-            operation("radio-off");
+            observeHotspotStopped();
         }
     }
     Timer {

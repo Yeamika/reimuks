@@ -12,15 +12,14 @@ import stat
 import struct
 import sys
 import tarfile
-from build import BUILD, REPO, digest, write, proot
+import tempfile
+from build import REPO, digest, write, proot
 import build as backend
 from tree_cleanup import remove_tree, remove_proot_placeholders
 from distributions import identity
 from fakeroot_state import snapshot, reconcile, relocate
 from startup_preflight import verify as verify_startup
 from board_userspace import install_initramfs as install_board_initramfs
-from board_userspace import validate_rootfs_inputs as validate_board_inputs
-from layers import install_packages as install_layer_packages, install_desktop
 
 
 def validate_kernel_config(config_text):
@@ -37,8 +36,20 @@ def validate_kernel_config(config_text):
             raise SystemExit('Selected board requires a normal initramfs kernel')
 
 
+def kernel_identity(receipt):
+    meta = json.loads(receipt.read_text())
+    release = meta['release']
+    if not isinstance(release, str) or not re.fullmatch(r'[A-Za-z0-9_+.-]+', release) or release in ('.', '..'):
+        raise ValueError('Invalid kernel release')
+    board_config = json.loads((backend.board_directory()/'board.json').read_text())
+    expected_suffix = board_config.get('kernel_release_suffix')
+    if meta.get('schema') != 1 or meta.get('board') != backend.BOARD or (expected_suffix and expected_suffix not in release):
+        raise ValueError('Kernel identity does not match selected board')
+    return meta
+
+
 def import_kernel(image, modules, config, identity):
-    meta = json.loads(identity.read_text())
+    meta = kernel_identity(identity)
     release = meta['release']
     if modules.name != release:
         raise SystemExit('Module directory and identity release differ')
@@ -66,27 +77,39 @@ def import_kernel(image, modules, config, identity):
         hashes[str(f.relative_to(modules))] = digest(f)
     if len(vermagics) != 1:
         raise SystemExit(f'Inconsistent module vermagic: {vermagics}')
-    board_config = json.loads((backend.board_directory()/'board.json').read_text())
-    expected_suffix = board_config.get('kernel_release_suffix')
-    if meta.get('board', backend.BOARD) != backend.BOARD or (expected_suffix and expected_suffix not in release):
-        raise SystemExit('Kernel identity does not match selected board')
+    if hashes != meta['module_hashes']:
+        raise ValueError('Module files do not match the exported kernel identity')
     target = backend.kernel_directory()
+    if target.is_symlink():
+        raise ValueError(f'Kernel import directory must not be a symlink: {target}')
     if any(path.resolve().is_relative_to(target.resolve()) for path in (image, modules, config, identity)):
         raise ValueError('Kernel import inputs must be outside the import directory')
     if target.exists():
-        shutil.rmtree(target)
-    target.mkdir(parents=True)
-    shutil.copyfile(image, target / 'Image')
-    shutil.copyfile(config, target / 'config')
-    shutil.copytree(modules, target / 'modules' / release, symlinks=True)
-    for name in ('build', 'source'):
-        p = target / 'modules' / release / name
-        if p.is_symlink():
-            p.unlink()
-    meta.update(board=backend.BOARD, module_hashes=hashes, vermagic=sorted(vermagics),
+        kernel_identity(target/'manifest.json')
+    meta.update(vermagic=sorted(vermagics),
                 inputs={k: p.name for k,p in
                         [('image',image),('modules',modules),('config',config),('identity',identity)]})
-    write(target / 'manifest.json', json.dumps(meta, indent=2)+'\n')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.kernel-', dir=target.parent) as temporary:
+        staging = Path(temporary)/'import'
+        staging.mkdir()
+        shutil.copyfile(image, staging/'Image')
+        shutil.copyfile(config, staging/'config')
+        shutil.copytree(modules, staging/'modules'/release, symlinks=True)
+        for name in ('build', 'source'):
+            path = staging/'modules'/release/name
+            if path.is_symlink():
+                path.unlink()
+        write(staging/'manifest.json', json.dumps(meta, indent=2)+'\n')
+        backup = Path(temporary)/'previous'
+        if target.exists():
+            target.rename(backup)
+        try:
+            staging.rename(target)
+        except OSError:
+            if backup.exists():
+                backup.rename(target)
+            raise
     return meta
 
 
@@ -129,7 +152,7 @@ def legacy_lz4(data):
 
 
 def initramfs(early_modules=(), output=None):
-    meta = json.loads((backend.kernel_directory()/'manifest.json').read_text())
+    meta = kernel_identity(backend.kernel_directory()/'manifest.json')
     validate_kernel_config((backend.kernel_directory()/'config').read_text())
     release = meta['release']
     early_modules = list(dict.fromkeys(early_modules))
@@ -137,7 +160,7 @@ def initramfs(early_modules=(), output=None):
     for name in early_modules:
         if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*', name) or name.replace('-', '_') not in available:
             raise ValueError(f'Early module is absent from the matched kernel set: {name}')
-    root = output/'root' if output is not None else backend.distribution_build()/'initramfs/root'
+    root = output/'root' if output is not None else backend.board_build()/'initramfs/root'
     if root.is_symlink():
         raise SystemExit(f'Initramfs work directory must not be a symlink: {root}')
     if root.exists():
@@ -203,29 +226,18 @@ def compress_rootfs(root, work, output, profile):
     compress_stream(command, environment, output/f'desktop-{profile}-arm64-rootfs.tar.gz.part')
 
 
-def rootfs(profile, user_overlay=None, base_only=False, from_base=False, de_cache=None):
-    with backend.profile_lock('server' if from_base else profile):
-        return _rootfs(profile, user_overlay, base_only, from_base, de_cache)
+def distribution_rootfs():
+    with backend.profile_lock('server'):
+        return _distribution_rootfs()
 
 
-def _rootfs(profile, user_overlay=None, base_only=False, from_base=False, de_cache=None):
-    os.umask(0o022)
-    if user_overlay is not None:
-        raise ValueError('Package private files with user_overlay.py, then merge with the base archive')
+def _distribution_rootfs():
     import subprocess
-    if base_only and (profile != 'server' or from_base):
-        raise ValueError('Base-only requires server and cannot compose a desktop')
-    if from_base and profile not in ('kde', 'gnome'):
-        raise ValueError('From-base requires a desktop profile')
-    if not base_only:
-        validate_board_inputs(backend.board_directory(), profile)
-    if from_base:
-        de_cache = de_cache or backend.package_cache('apt-de-'+profile)
-        if not (de_cache/'fetch-complete.json').is_file():
-            raise ValueError('Fetch the offline desktop closure first: scripts/layers.py fetch --profile '+profile)
-    source_profile = 'server' if from_base else profile
-    backend.check_rootfs(source_profile)
-    source_root = backend.profile_directory(source_profile)/'rootfs'
+
+    os.umask(0o022)
+    profile = 'server'
+    backend.check_rootfs(profile)
+    source_root = backend.profile_directory(profile)/'rootfs'
     # PRoot leaves inaccessible empty bind targets. They are build scaffolding;
     # remove them after the guest has exited so an unprivileged cp can read the
     # configured package tree. Payload ownership remains in fakeroot.state.
@@ -236,13 +248,13 @@ def _rootfs(profile, user_overlay=None, base_only=False, from_base=False, de_cac
     applications = set(backend.DISTRIBUTION.get('additional_packages', {}).get('packages', []))
     if installed & applications:
         raise SystemExit('Optional applications remain in the base tree; refresh fetch selection and configure before packing')
-    source_work = backend.profile_directory(source_profile)/'work'
+    source_work = backend.profile_directory(profile)/'work'
     audit = source_work/'dpkg-audit.txt'
     if not (source_work/'configured').exists() or not audit.exists() or audit.stat().st_size:
         raise SystemExit('Rootfs is not fully configured and audited')
     if not (source_work/'clean-rootfs-v1').exists():
-        raise SystemExit('Legacy rootfs staging may contain old overlays; reassemble and configure from the package cache first')
-    work = backend.composition_directory(profile, base_only)
+        raise SystemExit('Distribution staging is not marked clean; reassemble and configure from the package cache')
+    work = backend.shared_distribution()/'pack/base'
     work.mkdir(parents=True, exist_ok=True)
     root = work/'package-rootfs'
     if root.is_symlink():
@@ -268,12 +280,6 @@ def _rootfs(profile, user_overlay=None, base_only=False, from_base=False, de_cac
     # Capture host-side mode changes before dpkg updates target ownership state.
     reconcile(staged_state, work/'normalized-fakeroot.state', root, before)
     shutil.copyfile(work/'normalized-fakeroot.state', staged_state)
-    if from_base:
-        install_desktop(root, work, staged_state, profile,
-                        de_cache or backend.package_cache('apt-de-'+profile))
-    layer_manifest = None
-    if not base_only:
-        layer_manifest = install_layer_packages(root, work, staged_state, profile)
     before = snapshot(root)
     backend.configure_locale(profile, root)
     (work/'startup-preflight.json').unlink(missing_ok=True)
@@ -291,10 +297,10 @@ def _rootfs(profile, user_overlay=None, base_only=False, from_base=False, de_cac
     write(root/'etc/systemd/system/ssh.service.d/10-hostkeys.conf',
           '[Unit]\nRequires=reimuks-ssh-hostkeys.service\nAfter=reimuks-ssh-hostkeys.service\n', 0o644)
     reconcile(staged_state, archive_state, root, before)
-    write(work/'archive.sh',f'''#!/bin/sh
+    write(work/'archive.sh','''#!/bin/sh
 set -eu
 umask 022
-{{
+{
 systemd-sysusers
 if getent passwd man >/dev/null && test -d /var/cache/man; then
     chown -R man:man /var/cache/man
@@ -306,7 +312,7 @@ cp -an /etc/skel/. /home/reimuks/
 chown -R reimuks:reimuks /home/reimuks
 dpkg --audit > /work/dpkg-audit.txt
 test ! -s /work/dpkg-audit.txt
-}} >&2
+} >&2
 tar --numeric-owner --sort=name --one-file-system --xattrs --acls \
  --exclude=./dev/* --exclude=./proc/* --exclude=./sys/* --exclude=./run/* \
  --exclude=./tmp/* --exclude=./host-rootfs --exclude=./packages \
@@ -317,15 +323,15 @@ tar --numeric-owner --sort=name --one-file-system --xattrs --acls \
  --exclude=./usr/lib/reimuks/kernel-manifest.json \
  --exclude=./work --exclude=./output -cf - -C / .
 ''',0o755)
-    output=backend.shared_distribution()/'artifacts' if base_only else backend.artifact_directory()
+    output=backend.shared_distribution()/'artifacts'
     output.mkdir(parents=True, exist_ok=True)
-    label = 'base' if base_only else profile
+    label = 'base'
     compress_rootfs(root, work, output, label)
     dest=output/f'desktop-{label}-arm64-rootfs.tar.gz'
     partial=dest.with_suffix(dest.suffix+'.part')
     partial.replace(dest)
     shutil.copyfile(work/'packages.tsv',output/f'{label}-packages.tsv')
-    receipt = backend.package_cache(f'apt-{source_profile}')/'fetch-complete.json'
+    receipt = backend.package_cache(f'apt-{profile}')/'fetch-complete.json'
     debs = json.loads(receipt.read_text())['archives'] if receipt.exists() else {}
     login = {}
     for line in (root/'etc/shadow').read_text().splitlines():
@@ -333,23 +339,19 @@ tar --numeric-owner --sort=name --one-file-system --xattrs --acls \
         if fields[0] in ('root', 'reimuks'):
             login[fields[0]] = 'locked' if fields[1].startswith(('!', '*')) else 'configured'
     write(output/f'{label}.manifest.json',json.dumps({
-        'profile':'base' if base_only else 'desktop/'+profile,
+        'profile':'base',
         'distribution':identity(backend.DISTRIBUTION),
         'suite':backend.DISTRIBUTION['suite'],'architecture':backend.DISTRIBUTION['architecture'],'kernel_independent':True,
         'packages':debs,'sha256':digest(dest),'hardware_tested':False,
-        'credentials':login, 'user_overlay': user_overlay is not None, 'startup_preflight':report,
-        'layers':layer_manifest, 'composed_from_base':from_base,
-        'desktop_archives':json.loads((de_cache/'fetch-complete.json').read_text())['archives'] if from_base else {}},indent=2)+'\n')
+        'credentials':login, 'startup_preflight':report},indent=2)+'\n')
     remove_tree(root)
 
 
 def kernel_runtime():
     """Package a matched kernel runtime separately from distro rootfs."""
     source = backend.kernel_directory()
-    meta = json.loads((source / 'manifest.json').read_text())
+    meta = kernel_identity(source/'manifest.json')
     release = meta['release']
-    if Path(release).name != release or release in ('.', '..'):
-        raise ValueError('Invalid kernel release')
     for key, filename in [('image_sha256', 'Image'), ('config_sha256', 'config')]:
         if digest(source / filename) != meta[key]:
             raise ValueError('Kernel input changed: ' + filename)
@@ -407,43 +409,30 @@ def kernel_runtime():
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['import-kernel','initramfs','rootfs','kernel-runtime'])
-    p.add_argument('--profile',choices=['server','kde','gnome'],default='server')
-    p.add_argument('--board', default=os.environ.get('REIMUKS_BOARD', 'w202ds'))
-    p.add_argument('--distribution',help='rootfs only; default: debian/trixie')
-    p.add_argument('--user-overlay', type=Path, help='rootfs only; explicit private user resources')
-    p.add_argument('--base-only', action='store_true', help='rootfs/server only; omit board and desktop packages')
-    p.add_argument('--from-base', action='store_true', help='rootfs only; compose desktop using the configured server base')
-    p.add_argument('--de-cache', type=Path, help='rootfs --from-base; authenticated offline desktop cache')
-    p.add_argument('--early-module', action='append', default=[], help='initramfs only; matched module to load before mounting root')
-    p.add_argument('--output', type=Path, help='initramfs only; reusable output directory containing root/ and the archive')
-    for name in ('image','modules','config','identity'):
-        p.add_argument('--'+name,type=Path)
-    a=p.parse_args()
-    if a.action != 'rootfs' and a.distribution is not None:
-        p.error('--distribution applies only to rootfs')
-    if a.action != 'initramfs' and (a.early_module or a.output is not None):
-        p.error('--early-module and --output apply only to initramfs')
-    if a.user_overlay is not None and a.action != 'rootfs':
-        p.error('--user-overlay applies only to rootfs')
-    if a.action != 'rootfs' and (a.base_only or a.from_base or a.de_cache):
-        p.error('Layer composition options apply only to rootfs')
-    if a.de_cache and not a.from_base:
-        p.error('--de-cache requires --from-base')
-    backend.select_board(a.board)
-    backend.select_distribution((a.distribution or os.environ.get('REIMUKS_DISTRIBUTION', backend.DEFAULT))
-                                if a.action == 'rootfs' else backend.DEFAULT)
-    if a.action=='import-kernel':
-        if not all((a.image,a.modules,a.config,a.identity)):
-            p.error('all four input paths are required')
-        import_kernel(a.image,a.modules,a.config,a.identity)
-    elif a.action=='initramfs':
-        initramfs(a.early_module, a.output)
-    elif a.action=='kernel-runtime':
-        print(kernel_runtime())
-    else:
-        rootfs(a.profile, a.user_overlay, a.base_only, a.from_base, a.de_cache)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['import-kernel', 'initramfs', 'kernel-runtime'])
+    parser.add_argument('--board', required=True)
+    parser.add_argument('--early-module', action='append', default=[], help='initramfs early module')
+    parser.add_argument('--output', type=Path, help='initramfs output directory')
+    for name in ('image', 'modules', 'config', 'identity'):
+        parser.add_argument('--'+name, type=Path)
+    args = parser.parse_args()
+    if args.action != 'initramfs' and (args.early_module or args.output is not None):
+        parser.error('--early-module and --output apply only to initramfs')
+    try:
+        backend.select_board(args.board)
+        backend.select_distribution(backend.DEFAULT)
+        if args.action == 'import-kernel':
+            if not all((args.image, args.modules, args.config, args.identity)):
+                parser.error('all four input paths are required')
+            import_kernel(args.image, args.modules, args.config, args.identity)
+        elif args.action == 'initramfs':
+            initramfs(args.early_module, args.output)
+        else:
+            print(kernel_runtime())
+    except (KeyError, OSError, ValueError) as error:
+        parser.error(str(error))
+
 
 if __name__=='__main__':
     os.umask(0o022)

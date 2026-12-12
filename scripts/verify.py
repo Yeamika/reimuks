@@ -2,18 +2,16 @@
 """Verify deliverable formats, identities and archive ownership without root."""
 import ctypes
 import ctypes.util
-import hashlib
 import json
 from pathlib import Path
 import stat
 import struct
 import tarfile
 import argparse
-import os
-from board_userspace import verification_policy, verify_archive
-from build import BUILD, digest
+from build import digest
 import build as backend
 from distributions import DEFAULT, identity, resolve_profile, check_os_release, check_package_versions
+from pack import kernel_identity
 
 
 def unpack_legacy(path):
@@ -58,10 +56,8 @@ def cpio_entries(data):
 
 def verify_initramfs(path):
     e=cpio_entries(unpack_legacy(path))
-    if 'etc/distribution.json' in e:
-        assert json.loads(e['etc/distribution.json'][1]) == identity(backend.DISTRIBUTION), 'Initramfs distribution differs'
-    else:
-        assert backend.DISTRIBUTION['id'] == DEFAULT, 'Legacy initramfs has no distribution identity'
+    assert 'etc/distribution.json' in e, 'Initramfs is missing its distribution identity'
+    assert json.loads(e['etc/distribution.json'][1]) == identity(backend.DISTRIBUTION), 'Initramfs distribution differs'
     for name in ('init','bin/busybox','bin/grep','bin/ln','bin/ip',
                  'usr/lib/reimuks/initramfs.d/20-hardware',
                  'sbin/blkid','lib/ld-linux-aarch64.so.1','etc/kernel-image.sha256'):
@@ -73,7 +69,7 @@ def verify_initramfs(path):
     for name in ('bin/busybox','sbin/blkid'):
         b=e[name][1]
         assert b[:4]==b'\x7fELF' and struct.unpack_from('<H',b,18)[0]==183,name
-    meta=json.loads((backend.kernel_directory()/'manifest.json').read_text())
+    meta = kernel_identity(backend.kernel_directory()/'manifest.json')
     assert e['etc/kernel-image.sha256'][1].decode().strip()==meta['image_sha256']
     assert sum(name.endswith('.ko') for name in e)==len(meta['module_hashes'])
     return {'entries':len(e),'bytes':path.stat().st_size,'sha256':digest(path)}
@@ -95,17 +91,11 @@ def verify_base_metadata(members, shadow):
         assert passwords.get(user) == '!', ('Base account must have a bare locked password', user)
 
 
-def verify_rootfs(path,profile,base_only=False):
-    if base_only and profile != 'server':
-        raise ValueError('A base archive uses the server profile')
-    policies = [] if base_only else verification_policy(backend.board_directory(), profile)
+def verify_distribution(path):
     with tarfile.open(path,'r|gz') as t:
         wanted={'etc/shadow','etc/passwd','usr/bin/bash','var/lib/dpkg/status','usr/lib/os-release',
                 'usr/lib/reimuks/distribution.json',
                 'etc/machine-id'}
-        for policy in policies:
-            wanted.update(policy.get('files', []))
-            wanted.update(policy.get('contains', {}))
         members={}
         contents={}
         kernel_modules=[]
@@ -122,12 +112,9 @@ def verify_rootfs(path,profile,base_only=False):
                     kernel_modules.append(name)
             assert not name.startswith(('usr/lib/modules/', 'lib/modules/', 'boot/Image-')), name
         def read(name):return contents[name]
-        verify_archive(policies, members, contents)
         check_os_release(read('usr/lib/os-release').decode(), backend.DISTRIBUTION)
-        if 'usr/lib/reimuks/distribution.json' in contents:
-            assert json.loads(read('usr/lib/reimuks/distribution.json')) == identity(backend.DISTRIBUTION), 'Rootfs distribution differs'
-        else:
-            assert backend.DISTRIBUTION['id'] == DEFAULT, 'Legacy rootfs has no distribution identity'
+        assert 'usr/lib/reimuks/distribution.json' in contents, 'Rootfs is missing its distribution identity'
+        assert json.loads(read('usr/lib/reimuks/distribution.json')) == identity(backend.DISTRIBUTION), 'Rootfs distribution differs'
         for name in members:
             assert not name.startswith('/') and '..' not in Path(name).parts,name
             assert name.split('/',1)[0] not in ('host-rootfs','packages','layers','de-packages','board-packages','work','output'),name
@@ -144,26 +131,21 @@ def verify_rootfs(path,profile,base_only=False):
         data=read('usr/bin/bash');assert struct.unpack_from('<H',data,18)[0]==183
         status=read('var/lib/dpkg/status').decode()
         blocks=[b for b in status.split('\n\n') if b.strip()]
-        for b in blocks:
-            assert 'Status: install ok installed' in b,b[:120]
-            assert '\nArchitecture: arm64' in b or '\nArchitecture: all' in b,b[:120]
-        specification = resolve_profile(profile, backend.DISTRIBUTION)
         installed_versions = {}
         for block in blocks:
             fields = dict(line.split(': ', 1) for line in block.splitlines()
                           if line and not line[0].isspace() and ': ' in line)
+            assert fields['Status'] == 'install ok installed', block[:120]
+            assert fields['Architecture'] in ('arm64', 'all'), block[:120]
             installed_versions[fields['Package']] = fields['Version']
-        if base_only:
-            assert not any(name.startswith('reimuks-') for name in installed_versions), 'Integration package in generic base'
-            for desktop in ('desktop/kde', 'desktop/gnome'):
-                assert not set(backend.DISTRIBUTION['profiles'][desktop]['packages']) & installed_versions.keys(), 'DE package in generic base'
+        specification = resolve_profile('server', backend.DISTRIBUTION)
+        assert not any(name.startswith('reimuks-') for name in installed_versions), 'Integration package in generic base'
+        for desktop in ('desktop/kde', 'desktop/gnome'):
+            assert not set(backend.DISTRIBUTION['profiles'][desktop]['packages']) & installed_versions.keys(), 'DE package in generic base'
         optional = set(backend.DISTRIBUTION.get('additional_packages', {}).get('packages', []))
         assert not optional.intersection(installed_versions), ('Optional applications in base rootfs', sorted(optional.intersection(installed_versions)))
         check_package_versions(specification, installed_versions)
         required=specification['required_packages']
-        if not base_only:
-            from layers import plan
-            required = required + [entry['package'] for entry in plan(profile)]
         for pkg in required:
             assert any(b.startswith('Package: '+pkg+'\n') for b in blocks),pkg
         target=specification['target']
@@ -182,35 +164,28 @@ def is_module_object(header):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', default=os.environ.get('REIMUKS_BOARD', 'w202ds'))
-    parser.add_argument('--distribution',default=os.environ.get('REIMUKS_DISTRIBUTION', DEFAULT))
-    parser.add_argument('--profile', choices=['server', 'kde', 'gnome'],
-                        help='Verify only this rootfs, independently of initramfs or other profiles')
-    parser.add_argument('--base-only', action='store_true', help='Verify the generic base without board/DE layers')
-    args=parser.parse_args()
-    if args.base_only and args.profile != 'server':
-        parser.error('--base-only requires --profile server')
-    backend.select_board(args.board)
-    initramfs = None
-    if args.profile is None:
-        backend.select_distribution(DEFAULT)
-        initramfs=verify_initramfs(backend.artifact_directory()/'initramfs-arm64.cpio.lz4')
-    backend.select_distribution(args.distribution)
-    output=backend.artifact_directory()
-    result={'distribution':identity(backend.DISTRIBUTION)}
-    if initramfs is not None:
-        result['initramfs'] = initramfs
-    profiles = [args.profile] if args.profile else ['server', 'kde']
-    for profile in profiles:
-        label = 'base' if args.base_only else profile
-        result[profile]=verify_rootfs(output/f'desktop-{label}-arm64-rootfs.tar.gz',profile,args.base_only)
-    (output/'verification.json').write_text(json.dumps(result,indent=2)+'\n')
-    entries=[(f'desktop-{"base" if args.base_only else profile}-arm64-rootfs.tar.gz',result[profile]) for profile in profiles]
-    if initramfs is not None and backend.DISTRIBUTION['id'] == DEFAULT:
-        entries.insert(0, ('initramfs-arm64.cpio.lz4',result['initramfs']))
-    (output/'SHA256SUMS').write_text(''.join(f'{v["sha256"]}  {name}\n' for name,v in entries))
-    print(json.dumps(result,indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['distribution', 'initramfs'])
+    parser.add_argument('--board')
+    parser.add_argument('--input', type=Path)
+    parser.add_argument('--distribution', default=DEFAULT)
+    args = parser.parse_args()
+    try:
+        backend.select_distribution(args.distribution)
+        if args.action == 'distribution':
+            if args.board:
+                parser.error('A distribution archive does not select a board')
+            path = args.input or backend.shared_distribution()/'artifacts/desktop-base-arm64-rootfs.tar.gz'
+            result = verify_distribution(path)
+        else:
+            if not args.board:
+                parser.error('initramfs requires --board')
+            backend.select_board(args.board)
+            path = args.input or backend.artifact_directory()/'initramfs-arm64.cpio.lz4'
+            result = verify_initramfs(path)
+        print(json.dumps(result, indent=2))
+    except (OSError, ValueError, AssertionError) as error:
+        parser.error(str(error))
 
 
 if __name__=='__main__':main()

@@ -3,6 +3,7 @@
   "board": "w202ds",
   "architecture": "arm64",
   "boot_builder": "boot/pocketjs4edk2_uefi/build-firmware.py",
+  "supported_targets": ["kernel", "kernel-runtime", "uefi", "efi", "esp", "initramfs", "userspace"],
   "profiles": [
     "desktop/server",
     "desktop/kde",
@@ -12,10 +13,6 @@
   "initramfs_early_modules": [
     "w202_r6p0"
   ],
-  "placeholders": {
-    "desktop/niri": "not implemented",
-    "server": "no server kernel provided"
-  },
   "userspace_manifest": "kernel/board-userspace.json",
   "initramfs_exports": {
     "bin/w202-usb-gadget": "usb-gadget"
@@ -44,7 +41,5 @@
       "cmdline root="
     ]
   },
-  "integration_builder": "../../scripts/overlay-build.py",
-  "kernel_exporter": "kernel/scripts/runtime-export.py",
-  "kernel_runtime": "kernel/output/runtime-{profile}"
+  "kernel_exporter": "export-kernel.py"
 }

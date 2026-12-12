@@ -10,7 +10,7 @@ import sys
 SOURCE = Path(__file__).resolve().parent
 REPO = SOURCE.parents[5]
 sys.path.insert(0, str(REPO/'scripts'))
-from output_paths import board_root
+from output_paths import build_root
 
 
 def main():
@@ -22,7 +22,7 @@ def main():
     parser.add_argument('--library-dir', type=Path, action='append', default=[])
     args = parser.parse_args()
     sdk = args.sysroot.resolve()
-    out = (args.output or board_root('w202ds')/'desktop-kde').resolve()
+    out = (args.output or build_root('w202ds')/'desktop-kde').resolve()
     out.mkdir(parents=True, exist_ok=True)
     includes = [sdk/'usr/include'/name for name in (
         'aarch64-linux-gnu/qt6', 'aarch64-linux-gnu/qt6/QtCore',

@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Build a board's kernel/modules through its own public build entry."""
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-from output_paths import build_root, shared_root, temporary_environment
+from boards import boards
+from output_paths import build_root, kernel_layout, shared_root, temporary_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def tool_environment(board=None):
+def tool_environment(work):
     cache = shared_root()
-    env = temporary_environment(build_root(board))
+    env = temporary_environment(work)
     compiler = cache / 'compiler'
     host = cache / 'tools/host'
     wrapped = cache / 'boot-tools/bin'
@@ -51,27 +53,61 @@ def tool_environment(board=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', required=True)
+    registry = boards()
+    parser.add_argument('--board', choices=registry, required=True)
     parser.add_argument('--profile', default='desktop')
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
-    board = ROOT / 'devices' / args.board
-    if Path(args.board).name != args.board or args.jobs < 1:
-        parser.error('Invalid board or job count')
-    config = json.loads((board / 'board.json').read_text())
-    reference = Path(config['kernel_builder'])
-    if reference.is_absolute() or '..' in reference.parts:
-        parser.error('Invalid board kernel builder')
-    builder = (board / reference).resolve()
-    source = (board / config.get('kernel_source', 'kernel')).resolve()
-    if not builder.is_relative_to(source):
-        parser.error('Kernel builder must belong to its source project')
-    if not args.profile.isidentifier():
-        parser.error('Invalid kernel profile')
-    subprocess.run([sys.executable, str(builder), '--profile', args.profile,
-                    '--kernel-out', str(source / 'output' / ('kernel-' + args.profile)),
-                    '--jobs', str(args.jobs), 'all'], cwd=source,
-                   env=tool_environment(args.board), check=True)
+    board, config = registry[args.board]
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    if 'kernel' not in config.get('supported_targets', []):
+        parser.error('The board does not use the standard kernel builder')
+    source = (board/'kernel').resolve()
+    try:
+        builder = entrypoint(board, config['kernel_builder'], (source,))
+        exporter = entrypoint(board, config['kernel_exporter'], (source, board.resolve()))
+        build_kernel(args, config, builder, exporter, source)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'kernel: {error}\n')
+
+
+def entrypoint(board, reference, allowed_roots):
+    relative = Path(reference)
+    if relative.is_absolute() or '..' in relative.parts:
+        raise ValueError(f'Invalid kernel entrypoint: {reference}')
+    script = (board/relative).resolve()
+    if not script.is_file() or not any(script.is_relative_to(root) for root in allowed_roots):
+        raise ValueError(f'Kernel entrypoint is missing or outside its project: {reference}')
+    return script
+
+
+def build_kernel(args, config, builder, exporter, source):
+    work = build_root(args.board)
+    kernel, runtime = kernel_layout(work, args.profile)
+    cache = work/'kernel-sources'
+    env = tool_environment(work)
+    command = [sys.executable, str(builder), '--profile', args.profile,
+               '--kernel-out', str(kernel), '--jobs', str(args.jobs)]
+    if config.get('kernel_builder_has_workdir'):
+        command += ['--workdir', str(cache)]
+    kernel.parent.mkdir(parents=True, exist_ok=True)
+    with (work/'kernel.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        subprocess.run([*command, 'all'], cwd=source, env=env, check=True)
+        subprocess.run([sys.executable, str(exporter), '--profile', args.profile,
+                        '--kernel-out', str(kernel), '--output', str(runtime)],
+                       cwd=source, env=env, check=True)
+        meta = json.loads((runtime/'identity.json').read_text())
+        if (meta.get('schema'), meta.get('board'), meta.get('profile')) != (1, args.board, args.profile):
+            raise ValueError('Exported kernel identity does not match the selected board and profile')
+        release = meta['release']
+        if Path(release).name != release or release in ('', '.', '..'):
+            raise ValueError('Invalid exported kernel release')
+        subprocess.run([sys.executable, str(ROOT/'scripts/pack.py'), 'import-kernel',
+                        '--board', args.board, '--image', str(runtime/'Image'),
+                        '--config', str(runtime/'config'), '--identity', str(runtime/'identity.json'),
+                        '--modules', str(runtime/'modules'/release)], cwd=ROOT, env=env, check=True)
 
 
 if __name__ == '__main__':

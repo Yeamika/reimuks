@@ -12,6 +12,7 @@ import sys
 LAYER = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAYER.parents[3]/'scripts'))
 from overlay_package import portable, staging
+from output_paths import build_root, kernel_layout
 
 
 def digest(path):
@@ -52,7 +53,7 @@ def package(runtime, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--architecture', required=True, choices=['arm64'])
-    parser.add_argument('--runtime', type=Path, default=LAYER.parents[1]/'kernel/output/runtime-desktop')
+    parser.add_argument('--runtime', type=Path, default=kernel_layout(build_root('polaris'), 'desktop')[1])
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     os.umask(0o022)

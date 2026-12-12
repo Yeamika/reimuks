@@ -19,8 +19,10 @@ def main():
     p.add_argument('--config', type=Path, default=ROOT/'config/build-tools.json')
     p.add_argument('--offline', action='store_true', help='reuse an existing compiler and Rust toolchain without downloading')
     p.add_argument('--rust-dist-server', default='https://static.rust-lang.org')
-    p.add_argument('--edk2', type=Path, default=ROOT/'devices/w202ds/boot/components/edk2-ums9620/edk2')
+    p.add_argument('--edk2', type=Path, required=True, help='EDK II source tree to build BaseTools from')
     a = p.parse_args()
+    if not (a.edk2/'edksetup.sh').is_file():
+        p.error('--edk2 must point to an initialized EDK II source tree')
     settings = json.loads(a.config.read_text())
     def run(*argv, env=None):
         subprocess.run([str(x) for x in argv],check=True,env=env)
@@ -51,10 +53,11 @@ Acquire::Retries "3";
 #clear DPkg::Post-Invoke;
 ''')
     compiler = BUILD/'compiler/root'
+    rust_bin = BUILD/'rustup/toolchains'/(settings['rust_toolchain']+'-x86_64-unknown-linux-gnu')/'bin'
     if a.offline:
         if not (compiler/'usr/bin/aarch64-linux-gnu-gcc').exists():
             p.error('offline mode requires the existing compiler/root toolchain')
-        if not (BUILD/'rustup/toolchains'/(settings['rust_toolchain']+'-x86_64-unknown-linux-gnu')).is_dir():
+        if not (rust_bin/'cargo').is_file() or not (rust_bin/'rustc').is_file():
             p.error('offline mode requires the configured Rust toolchain')
     else:
         run('apt-get','-c',config,'update')
@@ -190,7 +193,7 @@ Acquire::Retries "3";
         run('make','-C',tools,'-j4',env=env)
     # This file is sourced explicitly by the caller; no system configuration changes.
     import shlex
-    exports = dict(PATH=str(bin)+':'+os.environ['PATH'],EDK_TOOLS_PATH=str(tools),
+    exports = dict(PATH=os.pathsep.join(map(str, (bin, rust_bin, os.environ['PATH']))),EDK_TOOLS_PATH=str(tools),
                    RUSTUP_HOME=env['RUSTUP_HOME'],CARGO_HOME=env['CARGO_HOME'],
                    TMPDIR=str(BUILD/'tmp'),
                    )

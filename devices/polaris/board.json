@@ -2,18 +2,16 @@
   "schema": 1,
   "board": "polaris",
   "architecture": "arm64",
-  "boot_builder": "boot/pocketjs4edk2_uefi/build-firmware.py",
-  "integration_builder": "../../scripts/overlay-build.py",
+  "boot_builder": "build-boot.py",
   "profiles": ["desktop/server"],
-  "supported_targets": ["kernel", "kernel-runtime", "uefi", "efi", "esp", "initramfs", "userspace", "rootfs"],
+  "supported_targets": ["kernel", "kernel-runtime", "uefi", "efi", "esp", "initramfs", "userspace"],
   "status": "bringup",
   "additional_apt_components": ["non-free-firmware"],
-  "unavailable_reason": "Polaris currently supports the desktop hardware kernel and desktop/server rootfs",
   "kernel_release_suffix": "-polaris",
   "initramfs_early_modules": [],
   "kernel_builder": "kernel/scripts/build.py",
-  "kernel_exporter": "kernel/scripts/runtime-export.py",
-  "kernel_runtime": "kernel/output/runtime-{profile}",
+  "kernel_exporter": "export-kernel.py",
+  "kernel_builder_has_workdir": true,
   "initramfs_policy_files": {
     "bin/polaris-usb-gadget": "overlays/polaris-hardware/files/usr/libexec/polaris-usb-gadget",
     "bin/polaris-display-status": "overlays/polaris-hardware/files/usr/libexec/polaris-display-status"
@@ -23,10 +21,5 @@
     "forbidden_configs": [],
     "forbidden_cmdline_prefixes": [],
     "initramfs_forbidden_paths": ["bin/w202-usb-gadget"]
-  },
-  "placeholders": {
-    "desktop/kde": "Polaris 7.1-rc1 profile port is pending",
-    "desktop/gnome": "Polaris 7.1-rc1 profile port is pending",
-    "desktop/niri": "Polaris 7.1-rc1 profile port is pending"
   }
 }

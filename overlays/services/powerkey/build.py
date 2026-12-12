@@ -12,7 +12,7 @@ import sys
 LAYER = Path(__file__).resolve().parent
 REPO = LAYER.parents[2]
 sys.path.insert(0, str(REPO / 'scripts'))
-from output_paths import board_root
+from output_paths import build_root
 
 
 TARGETS = {'arm64': 'aarch64-linux-musl', 'x86_64': 'x86_64-linux-musl'}
@@ -59,7 +59,7 @@ def main():
         print('Shared power-key build inputs checked; no compilation performed.')
         return
 
-    work = board_root(args.board)
+    work = build_root(args.board)
     binary = work/'powerkey/rootfs/usr/libexec/reimuks-powerkey'
     compile_helper(binary, command, work/'cache/powerkey')
     print(binary)

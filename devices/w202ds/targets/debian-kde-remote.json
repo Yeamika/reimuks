@@ -21,6 +21,6 @@
       "desktop-kde"
     ],
     "adapter": "debian-kde-adapter",
-    "device_state": "private/modem-device-complete.tar.gz"
+    "device_state": "modem-device-complete.tar.gz"
   }
 }

@@ -9,6 +9,11 @@ static char *session_device_request(const char *action)
     char *args[] = {"/usr/libexec/w202-device-controls", (char *)action, NULL};
     char *response = NULL;
     if (run_command(args, 150, &response)) {
+        struct json reply;
+        bool valid = jparse(&reply, response) && jbool(&reply, jget(&reply, 0, "ok")) == 0;
+        free(reply.v);
+        if (valid)
+            return response;
         free(response);
         return NULL;
     }
@@ -25,10 +30,16 @@ static int session_status(const char *response, int rotation, int tablet,
                           int keyboard, const char *rotation_json)
 {
     struct json core = {0}, detail = {0};
-    if (!response || !jparse(&core, response) ||
-        jbool(&core, jget(&core, 0, "ok")) != 1) {
+    if (!response || !jparse(&core, response)) {
         free(core.v);
         return json_error("Invalid device response");
+    }
+    if (jbool(&core, jget(&core, 0, "ok")) != 1) {
+        char *error = jtext(&core, jget(&core, 0, "error"));
+        int result = json_error(error ? error : "Invalid device response");
+        free(error);
+        free(core.v);
+        return result;
     }
     int states = jget(&core, 0, "states"), caps = jget(&core, 0, "capabilities");
     if (states < 0 || caps < 0 || core.v[states].type != '{' || core.v[caps].type != '{') {

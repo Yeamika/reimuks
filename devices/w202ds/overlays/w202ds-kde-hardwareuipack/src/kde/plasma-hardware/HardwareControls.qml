@@ -26,6 +26,7 @@ ColumnLayout {
     property int torchGeneration: 0
     property int statusTorchGeneration: 0
     property bool tabletMode: false
+    property var hid: ({})
     function requestTorch(level) {
         level = Math.max(0, Math.min(torchMaximum, Math.round(level)));
         ++torchGeneration;
@@ -76,6 +77,7 @@ ColumnLayout {
                         brightness.value = root.torchBrightness;
                     }
                     root.tabletMode = result.rotation?.tablet_mode === true;
+                    root.hid = result.hid || {};
                     root.message = "";
                 } else root.message = result.error || i18n("操作失败");
             } catch (error) { root.message = i18n("无法读取设备状态"); }
@@ -119,7 +121,7 @@ ColumnLayout {
     onVisibleChanged: if (visible) request("status")
     Component.onCompleted: request("status")
         GridLayout {
-            columns: root.powerControls ? 2 : 7
+            columns: root.powerControls ? 2 : 8
             Layout.fillWidth: true
             rowSpacing: Kirigami.Units.smallSpacing
             Repeater {
@@ -133,7 +135,8 @@ ColumnLayout {
                     {key: "gnss", name: "GNSS", icon: "gps"},
                     {key: "tablet", name: "平板模式", icon: "input-tablet"},
                     {key: "rotation", name: "自动旋转", icon: "rotation-allowed"},
-                    {key: "keyboard", name: "屏幕键盘", icon: "input-keyboard"}
+                    {key: "keyboard", name: "屏幕键盘", icon: "input-keyboard"},
+                    {key: "hid", name: "HID", icon: "preferences-system-bluetooth"}
                 ]
                 delegate: ColumnLayout {
                     required property var modelData
@@ -154,7 +157,11 @@ ColumnLayout {
                             root.request(modelData.key + (root.states[modelData.key] ? "-off" : "-on"));
                             checked = Qt.binding(() => root.states[modelData.key] === true);
                         }
-                        PC.ToolTip { text: modelData.key === "keyboard" ? i18n("点击输入框自动弹出；键盘套拆装时自动切换") : modelData.name }
+                        PC.ToolTip {
+                            text: modelData.key === "keyboard" ? i18n("点击输入框自动弹出；键盘套拆装时自动切换")
+                                : modelData.key === "hid" ? i18n("把键盘套的键盘和触控板共享给已配对的蓝牙设备")
+                                : modelData.name
+                        }
                     }
                     PC.Label { text: modelData.name; Layout.alignment: Qt.AlignHCenter }
                 }
@@ -190,5 +197,14 @@ ColumnLayout {
             PC.Label { text: Math.round(brightness.value) + "/" + root.torchMaximum }
         }
         PC.Label { text: root.protocol; visible: root.powerControls && text.length > 0 }
+        PC.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            visible: !root.powerControls && root.states.hid === true
+            text: root.hid.keyboard && root.hid.touchpad ? i18n("键盘和触控板正在通过蓝牙转发")
+                : root.hid.keyboard ? i18n("键盘正在转发，等待触控板")
+                : root.hid.touchpad ? i18n("触控板正在转发，等待键盘")
+                : i18n("等待蓝牙接收设备连接，本机输入仍可用")
+        }
         PC.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: root.message; visible: text.length > 0 }
 }

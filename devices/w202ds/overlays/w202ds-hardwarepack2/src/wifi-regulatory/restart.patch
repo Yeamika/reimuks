@@ -1,0 +1,59 @@
+--- a/usr/libexec/w202-nm-regulatory
++++ b/usr/libexec/w202-nm-regulatory
+@@ -1,5 +1,5 @@
+ #!/bin/sh
+-# Keep the kernel's learned country during a voluntary NetworkManager STA -> AP switch.
++# Keep the learned country on STA -> AP switches and same-profile AP restarts.
+ set -eu
+ PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ LC_ALL=C
+@@ -36,6 +36,20 @@
+     fi
+ }
+ 
++reserve() {
++    read -r token < /proc/sys/kernel/random/uuid
++    printf '%s %s %s\n' "$token" "$1" "$2" > "$runtime/ap"
++    systemd-run --quiet --collect --unit="w202-nm-regulatory-$token" \
++        --on-active=50s --timer-property=AccuracySec=1s \
++        /usr/libexec/w202-nm-regulatory expire "$token"
++}
++
++restarting() {
++    rows=$(connections) || return 1
++    printf '%s\n' "$rows" | grep -Fqx "$ap:802-11-wireless:$device:activating" ||
++        { [ "$1" = down ] && printf '%s\n' "$rows" | grep -Fqx "$ap:802-11-wireless:$device:activated"; }
++}
++
+ token= ap= previous=
+ if [ -f "$runtime/ap" ]; then
+     read -r token ap previous < "$runtime/ap" || exit 0
+@@ -51,6 +65,14 @@
+         exit 0 ;;
+     *:pre-down|*:down)
+         if [ -n "$ap" ] && [ "${CONNECTION_UUID:-}" = "$ap" ]; then
++            if restarting "$2"; then
++                # The dispatcher will also get the old instance's down event.
++                # Do not release its domain while its replacement starts.
++                if [ "$2" = pre-down ]; then
++                    reserve "$ap" "$previous" || release
++                fi
++                exit 0
++            fi
+             # Release before returning to a station, which can then learn afresh.
+             release
+             exit 0
+@@ -77,12 +99,8 @@
+ ')
+ [ "$advertised" = "$region" ] || exit 0
+ 
+-read -r token < /proc/sys/kernel/random/uuid
+-printf '%s %s %s\n' "$token" "$next" "$region" > "$runtime/ap"
+ # Bound a failed activation. A running hotspot retains the hint until its down event.
+-if systemd-run --quiet --collect --unit="w202-nm-regulatory-$token" \
+-        --on-active=50s --timer-property=AccuracySec=1s \
+-        /usr/libexec/w202-nm-regulatory expire "$token" && iw reg set "$region"; then
++if reserve "$next" "$region" && iw reg set "$region"; then
+     logger -t w202-nm-regulatory "Preserved the connected router's $region regulatory domain for the hotspot"
+ else
+     rm -f -- "$runtime/ap"

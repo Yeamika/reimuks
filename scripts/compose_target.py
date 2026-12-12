@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from output_paths import user_input_root
 
 
 IDENTIFIER = re.compile(r'[a-z0-9][a-z0-9._-]*\Z')
@@ -137,8 +138,12 @@ def produce_package(producer, target, output, root):
     command = [sys.executable, '-B', str(producer), '--architecture',
                target['architecture'], '--output', str(output)]
     env = dict(os.environ, REIMUKS_PACKAGE_ROOT=str(root))
-    if 'distribution' in target:
-        env['REIMUKS_DISTRIBUTION'] = target['distribution']
+    for field in ('board', 'distribution'):
+        key = 'REIMUKS_'+field.upper()
+        if field in target:
+            env[key] = target[field]
+        else:
+            env.pop(key, None)
     result = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True)
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
@@ -199,7 +204,10 @@ def recipe(config, seen=()):
         if not isinstance(values, list):
             raise ValueError(f'{field} must be a list of layer names')
         for name in values:
-            identifier(name, field)
+            if field == 'user_overlays' and isinstance(name, str) and name.endswith('/package.json'):
+                relative_name(name)
+            else:
+                identifier(name, field)
         if field in inherited or field in target:
             target[field] = inherited.get(field, []) + values
     return target
@@ -258,9 +266,9 @@ def _parse_user_overlay(value):
 
 
 def add_user_overlays(root, target, packages, references, stack, *, input_root=None, plan=False):
-    """Resolve cached packages or run a layer's own package.py --input --output."""
-    private_sources = input_root.expanduser().resolve() if input_root else root.parent/'private-overlay-inputs'
+    """Resolve explicit receipts or build named overlays from selected inputs."""
     board = target.get('board')
+    private_sources = input_root.expanduser().resolve() if input_root else user_input_root(board)
     producers = (REPO/'overlays/user').resolve()
     scratch = None
     planned = {}
@@ -274,36 +282,25 @@ def add_user_overlays(root, target, packages, references, stack, *, input_root=N
             producer = (producers/name/'package.py').resolve()
             if not producer.is_relative_to(producers) or not producer.is_file():
                 raise ValueError(f'Unknown user overlay: {name}')
-            if source is None:
-                candidates = ([private_sources/board/name] if board else []) + [private_sources/name]
-                source = next((p for p in candidates if p.exists() or p.is_symlink()), None)
-            if source is None and not input_root:
-                candidates = ([f'private/{board}/{name}/package.json'] if board else [])
-                candidates.append(f'private/{name}/package.json')
-                reference = next((p for p in candidates if (root/p).exists() or (root/p).is_symlink()), None)
-                if reference:
-                    receipt = existing_file(root, reference)
-            if source is not None:
-                if not (source.is_file() or source.is_dir()):
-                    raise ValueError(f'Missing input for user overlay {name}: {source}')
-                if plan:
-                    packages[name] = (None, {'private': True}, {})
-                    planned[name] = {'id': name, 'action': 'build', 'source': str(source)}
-                    continue
-                if scratch is None:
-                    scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='reimuks-user-')))
-                command = [sys.executable, '-B', str(producer), '--input', str(source),
-                           '--output', str(scratch/name)]
-                env = dict(os.environ, REIMUKS_BOARD=board or '')
-                result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
-                if result.returncode:
-                    detail = result.stderr.strip()
-                    raise ValueError(f'User overlay {name} could not be packaged'
-                                     + (f': {detail}' if detail else ''))
-                receipt = existing_file(scratch, f'{name}/package.json')
-                reference = None
-            elif not reference or input_root:
-                raise ValueError(f'No input for user overlay {name}; provide --user-overlay {name}=PATH')
+            source = source or private_sources/name
+            if not (source.is_file() or source.is_dir()):
+                raise ValueError(f'Missing input for user overlay {name}: {source}')
+            if plan:
+                packages[name] = (None, {'private': True}, {})
+                planned[name] = {'id': name, 'action': 'build', 'source': str(source)}
+                continue
+            if scratch is None:
+                scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='reimuks-user-')))
+            command = [sys.executable, '-B', str(producer), '--input', str(source),
+                       '--output', str(scratch/name)]
+            env = dict(os.environ, REIMUKS_BOARD=board or '')
+            result = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
+            if result.returncode:
+                detail = result.stderr.strip()
+                raise ValueError(f'User overlay {name} could not be packaged'
+                                 + (f': {detail}' if detail else ''))
+            receipt = existing_file(scratch, f'{name}/package.json')
+            reference = None
         data, files = package(receipt, target, packages, explicit_private=True)
         if name is not None and data['id'] != name:
             raise ValueError(f'Expected user overlay {name}, got {data["id"]}')

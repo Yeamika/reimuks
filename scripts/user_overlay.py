@@ -166,9 +166,10 @@ def merge(base, overlay, output):
                     users[fields[0]] = (int(fields[2]), int(fields[3]))
         shadow = None
         if 'etc/shadow' in additions:
-            if 'etc/shadow' not in base_entries or not additions['etc/shadow'].isfile():
+            base_shadow = base_entries.get('etc/shadow')
+            if base_shadow is None or not base_shadow.isfile() or not additions['etc/shadow'].isfile():
                 raise ValueError('Password overlay requires regular shadow files')
-            shadow = merge_passwords(original.extractfile(base_entries['etc/shadow']).read(),
+            shadow = merge_passwords(original.extractfile(base_shadow).read(),
                                      private.extractfile(additions['etc/shadow']).read())
         def emit(result):
             # Reopen for sequential extraction rather than seeking repeatedly
@@ -193,6 +194,9 @@ def merge(base, overlay, output):
                     info.uid = info.gid = 0
                 info.uname = info.gname = ''
                 if name == 'etc/shadow':
+                    # The private payload is owner-only on the builder. The
+                    # installed file must keep the system PAM access mode.
+                    info.mode = base_shadow.mode
                     info.size = len(shadow)
                     result.addfile(info, io.BytesIO(shadow))
                 else:

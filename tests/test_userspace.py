@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+BOARD = ROOT/'devices/w202ds'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from board_userspace import install_initramfs, install_rootfs, install_template
 import board_userspace
@@ -56,7 +57,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
         config_path.write_text(json.dumps(config))
 
     def stage(self, profile):
-        install_rootfs(self.root, profile)
+        install_rootfs(self.root, profile, BOARD)
 
     def test_legacy_vpu_runtime_is_rejected_and_service_stays_masked(self):
         import tarfile
@@ -106,7 +107,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
     def test_generated_board_artifacts_inherited_and_required(self):
         import json
         board = Path(self.directory.name) / 'board'
-        shutil.copytree(ROOT / 'devices/w202ds/overlays', board / 'overlays')
+        shutil.copytree(BOARD/'overlays', board/'overlays', symlinks=True)
         shutil.copy2(ROOT / 'devices/w202ds/board.json', board / 'board.json')
         source = board / 'kernel/Devices/gpu/userspace'
         (source / 'rootfs').mkdir(parents=True)
@@ -185,7 +186,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
             with self.subTest(profile=profile):
                 target = Path(self.directory.name) / profile
                 target.mkdir()
-                install_rootfs(target, profile)
+                install_rootfs(target, profile, BOARD)
                 for name in ('device-controls', 'gnss-control', 'bluetooth-state'):
                     self.assertTrue(os.access(target / 'usr/libexec' / ('w202-' + name), os.X_OK))
                 self.assertTrue((target / 'usr/lib/systemd/system/w202-hall-input.service').exists())
@@ -215,7 +216,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
                 try:
                     target = Path(self.directory.name) / ('isolated-' + selected)
                     target.mkdir()
-                    install_rootfs(target, selected)
+                    install_rootfs(target, selected, BOARD)
                     self.assertTrue((target / 'usr/libexec/w202-device-controls').is_file())
                     self.assertEqual((target / 'usr/libexec/w202-gnome-controls').exists(), selected == 'gnome')
                     self.assertEqual((target / 'usr/libexec/w202-hardware-controls').exists(), selected == 'kde')
@@ -223,7 +224,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
                     saved.rename(other_output)
 
     def test_hall_and_torch_hardware_tools_belong_to_the_board_package(self):
-        install_rootfs(self.root, 'gnome', only='board')
+        install_rootfs(self.root, 'gnome', BOARD, only='board')
         for name in ('w202-hall-input', 'w202-torch-control'):
             self.assertTrue((self.root / 'usr/libexec' / name).is_file())
         self.assertFalse((self.root / 'usr/libexec/w202-device-controls').exists())
@@ -327,7 +328,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
             with self.subTest(profile=profile):
                 target = Path(self.directory.name) / ('hall-' + profile)
                 target.mkdir()
-                install_rootfs(target, profile)
+                install_rootfs(target, profile, BOARD)
                 enabled = target / 'etc/systemd/system/multi-user.target.wants/w202-server-hall.service'
                 binary = target / 'usr/libexec/w202-server-hall'
                 unit = target / 'usr/lib/systemd/system/w202-server-hall.service'
@@ -340,7 +341,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
         artifact = self.artifacts / 'server-hall/rootfs/usr/libexec/w202-server-hall'
         artifact.unlink()
         with self.assertRaisesRegex(ValueError, 'Missing board integration executable'):
-            install_rootfs(self.root, 'server')
+            install_rootfs(self.root, 'server', BOARD)
 
     def test_rootfs_does_not_inspect_or_require_kernel_modules(self):
         self.stage('desktop/server')
@@ -358,7 +359,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
 
     def test_reimuks_overrides_component_defaults(self):
         board = Path(self.directory.name) / 'board'
-        shutil.copytree(ROOT / 'devices/w202ds/overlays', board / 'overlays')
+        shutil.copytree(BOARD/'overlays', board/'overlays', symlinks=True)
         shutil.copy2(ROOT / 'devices/w202ds/board.json', board / 'board.json')
         components = ROOT / 'devices/w202ds/kernel/Devices'
         for name in ('usb3', 'drm'):
@@ -382,7 +383,7 @@ class UserspaceIntegrationTest(unittest.TestCase):
         self.assertEqual((self.root / relative).read_text(), 'profile override\n')
 
     def test_initramfs_reuses_board_transport_and_policy(self):
-        install_initramfs(self.root)
+        install_initramfs(self.root, BOARD)
         board = ROOT / 'devices/w202ds'
         source = board / 'kernel/Devices/usb3/userspace/rootfs/usr/libexec/w202-usb-gadget'
         installed = self.root / 'bin/w202-usb-gadget'

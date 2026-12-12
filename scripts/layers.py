@@ -16,7 +16,7 @@ import tempfile
 import build
 from board_exports import relative_path
 from board_userspace import install_rootfs, prepare_rootfs, policy_layers
-from distributions import identity, resolve_profile, check_os_release
+from distributions import identity, resolve_profile
 from apt_selection import selected_archives
 from tree_cleanup import remove_tree
 from user_overlay import archive
@@ -53,12 +53,8 @@ def plan(profile, board=None, distribution=None):
     profile = profile_name(profile)
     board = board or build.board_directory()
     distribution = distribution or build.DISTRIBUTION
-    board_file = board/'board.json'
-    board_id = json.loads(board_file.read_text()).get('board', board.name) if board_file.is_file() else board.name
+    board_id = json.loads((board/'board.json').read_text())['board']
     package_config = build.REPO/'config/boards'/board_id/'packages.json'
-    if not package_config.is_file():
-        # Keep unported boards on their existing policy until their layer migration.
-        package_config = board/'rootfs/packages.json'
     if not package_config.is_file():
         raise ValueError(f'Missing package selection for board {board_id}')
     config = json.loads(package_config.read_text())
@@ -430,73 +426,20 @@ def bundle_de(profile, cache, output=None):
     return manifest
 
 
-def install_packages(root, work, saved, profile, context=None):
-    """Use target dpkg/fakeroot so file lists and ownership enter the image."""
-    output = build.artifact_directory()/'layers'
-    manifest = pack_board(profile, context or root, output)
-    desktop = pack_de(profile, output) if any(p['kind'] == 'de-common' for p in plan(profile)) else []
-    manifest['desktop_packages'] = desktop
-    files = [entry['file'] for entry in desktop+manifest['packages']]
-    dependencies = []
-    bindings = [f'{work}:/work', f'{output}:/layers']
-    if board_dependencies(profile):
-        state, archives = checked_board_cache(profile)
-        dependencies = ['/board-packages/'+p.name for p in archives]
-        bindings.append(f'{state}/archives:/board-packages')
-    before = work/'layer-fakeroot.state'
-    shutil.copyfile(saved, before)
-    script = work/'install-layers.sh'
-    build.write(script, '#!/bin/sh\nset -eu\numask 022\n'
-                'trap \'rm -f /usr/sbin/policy-rc.d\' EXIT\n'
-                'printf "#!/bin/sh\\nexit 101\\n" > /usr/sbin/policy-rc.d\nchmod 755 /usr/sbin/policy-rc.d\n'
-                # Local file acquisition stays enabled; no repository indexes are visible.
-                +'mkdir -p /work/offline-apt/lists/partial /work/offline-apt/archives/partial /work/offline-apt/sources.list.d\n'
-                'apt-get -o Dir::Etc::sourcelist=/dev/null '
-                '-o Dir::Etc::sourceparts=/work/offline-apt/sources.list.d '
-                '-o Dir::State::lists=/work/offline-apt/lists '
-                '-o Dir::Cache::archives=/work/offline-apt/archives '
-                '--no-install-recommends -y install '
-                + ' '.join(shlex.quote(p) for p in dependencies+['/layers/'+name for name in files])+'\n'
-                'dpkg --audit > /work/layer-dpkg-audit.txt\ntest ! -s /work/layer-dpkg-audit.txt\n'
-                "dpkg-query -W -f='${Package}\\t${Version}\\t${Architecture}\\t${Status}\\n' > /work/packages.tsv\n", 0o755)
-    build.proot(root, ['/usr/bin/fakeroot-tcp', '-i', '/work/layer-fakeroot.state',
-                      '-s', '/work/package-fakeroot.state', '/bin/sh', '/work/install-layers.sh'],
-                bindings)
-    return manifest
-
-
-def install_desktop(root, work, saved, profile, cache):
-    """Compose a standard desktop onto a configured base, entirely offline."""
-    specification = resolve_profile(profile, build.DISTRIBUTION)
-    selected = selected_archives(cache, requested_packages(profile, include_board=False), specification['install_recommends'])
-    receipt = json.loads((cache/'fetch-complete.json').read_text())
-    if receipt['distribution'] != identity(build.DISTRIBUTION) or any(
-            receipt['archives'].get(p.name) != build.digest(p) for p in selected):
-        raise ValueError('Desktop dependency closure is not authenticated for this distribution')
-    check_os_release((root/'usr/lib/os-release').read_text(), build.DISTRIBUTION)
-    shutil.copyfile(saved, work/'layer-fakeroot.state')
-    command = ('apt-get -o Dir::Cache::archives=/de-packages/ --no-download '+('--install-recommends' if specification['install_recommends'] else '--no-install-recommends')
-               +' -y install '+' '.join(shlex.quote('/de-packages/'+p.name) for p in selected))
-    build.write(work/'install-desktop.sh', '#!/bin/sh\nset -eu\numask 022\n'
-                'trap \'rm -f /usr/sbin/policy-rc.d\' EXIT\n'
-                'printf "#!/bin/sh\\nexit 101\\n" > /usr/sbin/policy-rc.d\nchmod 755 /usr/sbin/policy-rc.d\n'
-                +command+'\n', 0o755)
-    build.proot(root, ['/usr/bin/fakeroot-tcp', '-i', '/work/layer-fakeroot.state',
-                      '-s', '/work/package-fakeroot.state', '/bin/sh', '/work/install-desktop.sh'],
-                [f'{work}:/work', f'{cache}/archives:/de-packages'])
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['plan','fetch','fetch-board','pack','bundle'])
     parser.add_argument('--profile', choices=['server','kde','gnome'], default='kde')
-    parser.add_argument('--board', default='w202ds')
+    parser.add_argument('--board')
     parser.add_argument('--distribution', default=build.DEFAULT)
     parser.add_argument('--context', type=Path, help='Configured distro rootfs supplying desktop templates')
     parser.add_argument('--cache', type=Path, help='Authenticated APT cache for the offline DE bundle')
     parser.add_argument('--offline', action='store_true', help='fetch only; reselect authenticated cached packages without downloading')
     args = parser.parse_args()
-    build.select_board(args.board)
+    if args.action in ('plan', 'fetch-board', 'pack') and not args.board:
+        parser.error(f'{args.action} requires --board')
+    if args.board:
+        build.select_board(args.board)
     build.select_distribution(args.distribution)
     if args.offline and args.action != 'fetch':
         parser.error('--offline applies only to fetch')

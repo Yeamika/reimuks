@@ -9,7 +9,7 @@ import struct
 import subprocess
 import sys
 from board_exports import component, exported_file, relative_path, output_path, manifest as board_manifest
-from output_paths import board_root
+from output_paths import build_root
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -188,17 +188,14 @@ def _layer_root(board, reference):
     return root.resolve()
 
 
-def _configured_policy_layers(board, profile, only=None):
+def policy_layers(board, profile, only=None):
+    """Resolve selected overlay manifests into board package responsibilities."""
     board_file = board/'board.json'
-    if not board_file.is_file():
-        return None
-    board_id = json.loads(board_file.read_text()).get('board')
+    board_id = json.loads(board_file.read_text())['board']
     name = profile.removeprefix('desktop/')
     config_path = REPO/'config/boards'/board_id/(name+'.json')
     if not config_path.is_file():
-        if not (board/'rootfs/policy.json').is_file():
-            raise ValueError(f'Unsupported board rootfs profile: desktop/{name}')
-        return None
+        raise ValueError(f'Unsupported board rootfs profile: desktop/{name}')
     config = json.loads(config_path.read_text())
     if config.get('schema') != 1 or config.get('board') != board_id:
         raise ValueError('Board profile configuration identity mismatch')
@@ -225,32 +222,6 @@ def _configured_policy_layers(board, profile, only=None):
     return [value for key, value in layers if only is None or key == only]
 
 
-def policy_layers(board, profile, only=None):
-    """Resolve selected overlay manifests into board package responsibilities."""
-    configured = _configured_policy_layers(board, profile, only)
-    if configured is not None:
-        return configured
-    policy = json.loads((board / 'rootfs/policy.json').read_text())
-    if policy.get('schema') != 1:
-        raise ValueError('Unsupported board rootfs policy schema')
-    name = profile if profile.startswith('desktop/') else 'desktop/' + profile
-    if name not in policy['profiles']:
-        raise ValueError(f'Unsupported board rootfs profile: {name}')
-    selected = policy['profiles'][name]
-    legacy = [('board', dict(policy['common']))]
-    if selected.get('desktop_common'):
-        legacy.append(('board-de', dict(policy['desktop_common'])))
-    legacy.append(('board-profile', dict(selected)))
-    for _, value in legacy:
-        value['_file_overlays'] = [
-            relative_path(board/'rootfs', item) for item in value.pop('overlays', [])]
-        value['_preparer_paths'] = [
-            relative_path(board, item) for item in value.pop('preparers', [])]
-    if only is not None and only not in dict(legacy):
-        raise ValueError('Unavailable board layer: '+only)
-    return [value for key, value in legacy if only is None or key == only]
-
-
 def validate_rootfs_inputs(board, profile):
     """Hardware inputs are mandatory before composition, for every desktop."""
     for layer in policy_layers(board, profile):
@@ -258,13 +229,14 @@ def validate_rootfs_inputs(board, profile):
             validated_component_artifacts(board, name)
 
 
-def install_rootfs(root, profile, board=None, only=None):
-    board = Path(board) if board is not None else REPO / 'devices/w202ds'
+def install_rootfs(root, profile, board, only=None):
+    board = Path(board)
     layers = policy_layers(board, profile, only)
-    artifact_base = ARTIFACT_ROOT or board_root(board.name)
     controls = []
     artifacts = []
-    architecture = json.loads((board / 'board.json').read_text()).get('architecture')
+    config = json.loads((board/'board.json').read_text())
+    architecture = config['architecture']
+    artifact_base = ARTIFACT_ROOT or build_root(config['board'])
     enabled = {}
     for layer in layers:
         for artifact in layer.get('rootfs_artifacts', []):
@@ -337,8 +309,8 @@ def verify_archive(policies, members, contents):
                 assert value in contents[name].decode(), (name, value)
 
 
-def install_initramfs(root, board=None):
-    board = Path(board) if board is not None else REPO / 'devices/w202ds'
+def install_initramfs(root, board):
+    board = Path(board)
     config = json.loads((board/'board.json').read_text())
     for destination, name in config.get('initramfs_exports', {}).items():
         source = exported_file(board, name)

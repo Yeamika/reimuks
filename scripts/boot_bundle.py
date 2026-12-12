@@ -45,15 +45,8 @@ def assemble(image, initrd, dtb, partuuid):
         raise ValueError('expected a DTB, at most 1 MiB')
     if struct.unpack_from('>I', dtb, 4)[0] > len(dtb):
         raise ValueError('truncated DTB')
-    header = bytearray(4096)
-    header[:8] = b'ANDROID!'
-    struct.pack_into('<III', header, 8, len(image), len(initrd), 0)
-    struct.pack_into('<I', header, 20, 1584)
-    struct.pack_into('<I', header, 40, 4)
-    boot = bytes(header) + image + bytes((-len(image)) % 4096) + initrd
-    meta = b'W202LX01' + struct.pack('<6I', len(image), len(initrd), len(dtb),
-                                       zlib.crc32(image), zlib.crc32(initrd), zlib.crc32(dtb))
-    return boot, meta
+    return b'W202LX01' + struct.pack('<6I', len(image), len(initrd), len(dtb),
+                                    zlib.crc32(image), zlib.crc32(initrd), zlib.crc32(dtb))
 
 
 def main():
@@ -66,14 +59,13 @@ def main():
     p.add_argument('--options', default='', help='kernel boot options, including systemd.unit if required')
     p.add_argument('--kernel-config', type=Path,
                    help='matching kernel .config; retain its default command line before EFI options')
-    p.add_argument('--legacy', action='store_true', help='emit the combined boot.img format for old EFI loaders')
     a = p.parse_args()
     try:
         a.options = boot_options(a.options, a.kernel_config)
     except (OSError, ValueError) as error:
         p.error(str(error))
     image, initrd, dtb = (f.read_bytes() for f in (a.image, a.initrd, a.dtb))
-    boot, meta = assemble(image, initrd, dtb, a.root_partuuid)
+    meta = assemble(image, initrd, dtb, a.root_partuuid)
     # One output directory per profile avoids silently mixing shared DTBs.
     a.output = a.output.resolve()
     if any(a.output == path.resolve() or a.output in path.resolve().parents
@@ -84,8 +76,9 @@ def main():
         if not receipt.is_file():
             p.error('refusing to replace an unrecognized output directory')
         previous = json.loads(receipt.read_text())
-        if previous.get('profile') != a.profile or 'files' not in previous:
-            p.error('existing output belongs to another profile')
+        if (previous.get('profile') != a.profile or previous.get('format') != 'linuxboot.conf'
+                or 'files' not in previous):
+            p.error('existing output does not match the selected LinuxBoot payload profile')
         for name in previous['files']:
             target = a.output/name
             if not target.resolve().is_relative_to(a.output):
@@ -95,26 +88,20 @@ def main():
     a.output.mkdir(parents=True, exist_ok=True)
     profile = a.output/'EFI'/entries[a.profile]
     profile.mkdir(parents=True, exist_ok=True)
-    common = a.output/'EFI'/'W202DS'
-    common.mkdir(exist_ok=True)
-    if a.legacy:
-        outputs = {profile/'boot.img': boot, profile/'payload.bin': meta,
-                   profile/'root-partuuid': a.root_partuuid.encode('ascii'), common/'LINUX.DTB': dtb}
-    else:
-        prefix = '/'+str(profile.relative_to(a.output)).replace('\\', '/')
-        config = (f'kernel={prefix}/Image\ninitramfs={prefix}/initramfs.cpio.lz4\n'
-                  f'dtb={prefix}/board.dtb\nmetadata={prefix}/payload.bin\n'
-                  f'root-partuuid={a.root_partuuid}\noptions={a.options}\n')
-        outputs = {profile/'Image': image, profile/'initramfs.cpio.lz4': initrd,
-                   profile/'board.dtb': dtb, profile/'payload.bin': meta,
-                   profile/'linuxboot.conf': config.encode('ascii')}
+    prefix = '/'+profile.relative_to(a.output).as_posix()
+    config = (f'kernel={prefix}/Image\ninitramfs={prefix}/initramfs.cpio.lz4\n'
+              f'dtb={prefix}/board.dtb\nmetadata={prefix}/payload.bin\n'
+              f'root-partuuid={a.root_partuuid}\noptions={a.options}\n')
+    outputs = {profile/'Image': image, profile/'initramfs.cpio.lz4': initrd,
+               profile/'board.dtb': dtb, profile/'payload.bin': meta,
+               profile/'linuxboot.conf': config.encode('ascii')}
     for path, data in outputs.items():
         path.write_bytes(data)
     (a.output/'manifest.json').write_text(json.dumps({
         'profile': a.profile, 'root_partuuid': a.root_partuuid,
         'files': {str(path.relative_to(a.output)): hashlib.sha256(data).hexdigest()
                   for path, data in outputs.items()},
-        'format': 'legacy' if a.legacy else 'linuxboot.conf',
+        'format': 'linuxboot.conf',
         'kernel_options': a.options,
         'note': 'Payload only; requires matching separately built LinuxBoot EFI. CRC is not authentication.'
     }, indent=2)+'\n')

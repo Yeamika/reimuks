@@ -2,7 +2,6 @@
 """Build the configured board overlay set for one profile."""
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +10,7 @@ from overlay_registry import REPO, profile_name, selected_layers
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', default=os.environ.get('REIMUKS_BOARD', 'w202ds'))
+    parser.add_argument('--board', required=True)
     parser.add_argument('--profile', required=True)
     parser.add_argument('--config', type=Path)
     parser.add_argument('--check', action='store_true')

@@ -40,10 +40,6 @@ done
 # EFI writes a canonical UUID plus one NUL to the DT property.
 root=
 chosen=/sys/firmware/devicetree/base/chosen/pj4edk2,root-partuuid
-# Accept existing EFI loaders while migrating to the shared PJ4EDK2 contract.
-if [ ! -e "$chosen" ]; then
-    chosen=/sys/firmware/devicetree/base/chosen/w202,root-partuuid
-fi
 if [ -r "$chosen" ]; then
     [ "$(wc -c < "$chosen")" -eq 37 ] || rescue 'invalid DT root PARTUUID size'
     [ "$(tail -c 1 "$chosen" | od -An -tu1 | tr -d ' \n')" = 0 ] || rescue 'unterminated DT root PARTUUID'

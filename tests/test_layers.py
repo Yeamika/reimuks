@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
 import build
 import layers
-import pack
 from board_userspace import service_link
 
 
@@ -47,52 +46,16 @@ class LayerPackages(unittest.TestCase):
             }.items(): arguments += ['-o',f'{key}={value}']
             subprocess.run([*arguments,'install',str(canonical)],check=True,capture_output=True,text=True)
 
-    def test_base_and_desktop_composition_keep_source_clean_and_install_in_order(self):
-        for base_only in (True, False):
-            with self.subTest(base_only=base_only), tempfile.TemporaryDirectory() as tmp:
-                base=Path(tmp);source=base/'server/rootfs';work=base/'server/work';output=base/'artifacts'
-                (source/'etc').mkdir(parents=True);work.mkdir(parents=True)
-                (source/'etc/shadow').write_text('root:!::::::::\nreimuks:!::::::::\n')
-                for name in ('configured','clean-rootfs-v1','dpkg-audit.txt','fakeroot.state','packages.tsv'):
-                    (work/name).touch()
-                cache=base/'cache';cache.mkdir();(cache/'fetch-complete.json').write_text('{"archives": {}}')
-                order=[]
-                def desktop(root,*args):
-                    order.append('de');(root/'etc/desktop-installed').touch()
-                def board(root,work,*args):
-                    self.assertTrue((root/'etc/desktop-installed').exists())
-                    order.append('board');(work/'packages.tsv').touch();return {'packages':[]}
-                def compress(root,work,output,profile):
-                    (output/f'desktop-{profile}-arm64-rootfs.tar.gz.part').write_bytes(b'archive')
-                with patch.object(build,'check_rootfs') as check, \
-                     patch.object(build,'profile_directory',side_effect=lambda p:base/p), \
-                     patch.object(build,'distribution_build',return_value=base), \
-                     patch.object(build,'shared_distribution',return_value=base), \
-                     patch.object(build,'composition_directory',return_value=base/'board-work'), \
-                     patch.object(build,'artifact_directory',return_value=output), \
-                     patch.object(build,'configure_locale'), \
-                     patch.object(pack,'install_desktop',side_effect=desktop), \
-                     patch.object(pack,'install_layer_packages',side_effect=board), \
-                     patch.object(pack,'verify_startup',return_value={}), \
-                     patch.object(pack,'compress_rootfs',side_effect=compress):
-                    pack.rootfs('server' if base_only else 'kde',base_only=base_only,
-                                from_base=not base_only,de_cache=cache)
-                    check.assert_called_once_with('server')
-                self.assertEqual(order,[] if base_only else ['de','board'])
-                self.assertFalse((source/'etc/desktop-installed').exists())
-                self.assertFalse((source/'usr/lib/reimuks/distribution.json').exists())
-                label='base' if base_only else 'kde'
-                self.assertTrue((output/f'desktop-{label}-arm64-rootfs.tar.gz').is_file())
-
     def test_shared_compatibility_has_no_desktop_specific_dependency(self):
-        kde = {p['kind']:p for p in layers.plan('kde')}
-        gnome = {p['kind']:p for p in layers.plan('gnome')}
+        board = ROOT/'devices/w202ds'
+        kde = {p['kind']:p for p in layers.plan('kde', board)}
+        gnome = {p['kind']:p for p in layers.plan('gnome', board)}
         self.assertEqual(kde['board'], gnome['board'])
         self.assertEqual(kde['board-de'], gnome['board-de'])
         self.assertEqual(kde['de-common'], gnome['de-common'])
         self.assertEqual(kde['board-de']['depends'], ['reimuks-w202ds-board','reimuks-de-common'])
         self.assertIn('reimuks-de-kde', kde['board-kde']['depends'])
-        server = {p['kind']:p for p in layers.plan('server')}
+        server = {p['kind']:p for p in layers.plan('server', board)}
         self.assertEqual(kde['board-de'], server['board-de'])
         self.assertEqual(kde['de-common'], server['de-common'])
         self.assertIn('reimuks-w202ds-de-compat', server['board-server']['depends'])
@@ -100,8 +63,9 @@ class LayerPackages(unittest.TestCase):
         self.assertEqual(set(server), {'board', 'board-de', 'de-common', 'board-server'})
         # Distribution-only server/base stays independent of the board runtime.
         self.assertEqual(layers.desktop_plan('server'), [])
-        self.assertIn('network-manager', layers.board_dependencies('server'))
-        self.assertIn('iio-sensor-proxy', layers.board_dependencies('server'))
+        with patch.object(build, 'BOARD', 'w202ds'):
+            self.assertIn('network-manager', layers.board_dependencies('server'))
+            self.assertIn('iio-sensor-proxy', layers.board_dependencies('server'))
         self.assertNotIn('network-manager', layers.requested_packages('server', include_board=False))
         self.assertNotIn('kde-standard', gnome['de-gnome']['depends'])
         self.assertIn('qtwayland5', kde['de-kde']['depends'])
@@ -175,11 +139,8 @@ class LayerPackages(unittest.TestCase):
 
     def test_board_packages_have_disjoint_files_and_no_context_leak(self):
         with tempfile.TemporaryDirectory() as tmp:
-            base=Path(tmp);board=base/'board';(board/'rootfs').mkdir(parents=True)
+            base=Path(tmp);board=ROOT/'devices/w202ds'
             config=json.loads((ROOT/'config/boards/w202ds/packages.json').read_text())
-            (board/'rootfs/packages.json').write_text(json.dumps(config))
-            policy={'schema':1,'common':{},'desktop_common':{},'profiles':{'desktop/kde':{'desktop_common':True}}}
-            (board/'rootfs/policy.json').write_text(json.dumps(policy))
             context=base/'context'
             for name in config['profiles']['kde']['preparer_inputs']:
                 p=context/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('borrowed distro input')
@@ -188,6 +149,7 @@ class LayerPackages(unittest.TestCase):
             def prepare(root,*args,**kw):
                 p=root/'etc/skel/.config/integration';p.parent.mkdir(parents=True);p.write_text('generated board policy')
             with patch.object(build,'board_directory',return_value=board), \
+                 patch.object(build,'BOARD','w202ds'), \
                  patch.object(build,'distribution_build',return_value=base), \
                  patch.object(layers,'install_rootfs',side_effect=install), \
                  patch.object(layers,'prepare_rootfs',side_effect=prepare):

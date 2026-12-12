@@ -25,13 +25,17 @@ class RootSelection(unittest.TestCase):
             selector = selector.replace('/proc/cmdline', str(base/'cmdline'))
             return subprocess.run(['/bin/sh'], input='rescue() { echo "$*" >&2; exit 42; }\n'+selector+'\nprintf "%s" "$root"\n', text=True, capture_output=True)
 
-    def test_shared_property_and_legacy_loader(self):
-        for new, old, expected in [(UUID.encode()+b'\0', None, UUID), (None, OLD.encode()+b'\0', OLD), (UUID.encode()+b'\0', OLD.encode()+b'\0', UUID)]:
-            result = self.run_selector(new, old, 'root=PARTUUID='+OLD)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, 'PARTUUID='+expected)
+    def test_canonical_property_has_precedence_over_command_line(self):
+        result = self.run_selector(UUID.encode()+b'\0', OLD.encode()+b'\0', 'root=PARTUUID='+OLD)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'PARTUUID='+UUID)
 
-    def test_malformed_canonical_does_not_silently_use_legacy(self):
+    def test_retired_property_does_not_select_root(self):
+        self.assertEqual(self.run_selector(legacy=OLD.encode()+b'\0').returncode, 42)
+        result = self.run_selector(legacy=OLD.encode()+b'\0', cmdline='root=PARTUUID='+UUID)
+        self.assertEqual(result.stdout, 'PARTUUID='+UUID)
+
+    def test_malformed_canonical_property_is_rejected(self):
         for data in [UUID.encode(), UUID.encode()+b'X', b'z'+UUID[1:].encode()+b'\0', UUID.replace('-', '_').encode()+b'\0']:
             result = self.run_selector(data, OLD.encode()+b'\0')
             self.assertEqual(result.returncode, 42)

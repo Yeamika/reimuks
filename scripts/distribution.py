@@ -41,10 +41,10 @@ def main():
             state = build.fetch('server', offline=args.offline)
             if not (build.profile_directory('server')/'rootfs').exists():
                 build.assemble('server', state)
-            build.configure('server', apply_account_config=False)
-    pack.rootfs('server', base_only=True)
-    from verify import verify_rootfs
-    result = verify_rootfs(root/'artifacts/desktop-base-arm64-rootfs.tar.gz', 'server', True)
+            build.configure('server')
+    pack.distribution_rootfs()
+    from verify import verify_distribution
+    result = verify_distribution(root/'artifacts/desktop-base-arm64-rootfs.tar.gz')
     build.write(root/'artifacts/base-verification.json', json.dumps(result, indent=2)+'\n')
 
 

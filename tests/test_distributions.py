@@ -183,7 +183,8 @@ class DistributionTest(unittest.TestCase):
             old = build.profile_directory('kde')
             with patch.object(build, 'DISTRIBUTION', other):
                 self.assertNotEqual(build.profile_directory('kde'), old)
-                self.assertEqual(build.artifact_directory(), Path(tmp)/'distributions/debian/bookworm/artifacts')
+                self.assertEqual(build.distribution_build(), Path(tmp)/'distributions/debian/bookworm/arm64')
+                self.assertEqual(build.artifact_directory(), Path(tmp)/'artifacts')
 
     def test_apt_cache_uses_selected_release_and_signed_sources_without_downloading(self):
         other = copy.deepcopy(self.distro)

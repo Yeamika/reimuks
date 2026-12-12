@@ -5,6 +5,6 @@
   "source": "kernel",
   "userspace_manifest": "kernel/board-userspace.json",
   "image_builder": "kernel/scripts/build.py",
-  "module_exporter": "kernel/scripts/runtime-export.py",
+  "module_exporter": "export-kernel.py",
   "artifacts": ["Image", "modules", "identity.json", "manifest.json"]
 }

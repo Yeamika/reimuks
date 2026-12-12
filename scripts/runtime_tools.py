@@ -48,6 +48,8 @@ def prepare():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--board', required=True)
+    parser.add_argument('--distribution', default=backend.DEFAULT)
     args = parser.parse_args()
     backend.select_board(args.board)
+    backend.select_distribution(args.distribution)
     print(prepare())

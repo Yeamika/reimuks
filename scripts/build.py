@@ -13,22 +13,22 @@ import subprocess
 import sys
 from tree_cleanup import remove_tree
 from distributions import DEFAULT, load_distribution, identity, resolve_profile, sources_list, additional_repositories, repository_key, check_os_release, check_package_versions
-from accounts import load_accounts, password_operations, DEFAULT_CONFIG
-from output_paths import build_root, shared_root
+from boards import valid_board
+from output_paths import build_root, distribution_layout, shared_root
 
 REPO = Path(__file__).resolve().parents[1]
-BUILD = build_root()
+BOARD = None
+BUILD = None
 SHARED_BUILD = shared_root()
 TOOLS = SHARED_BUILD / 'tools/root'
 PROXY = os.environ.get('REIMUKS_DOWNLOAD_PROXY')
 MIRROR = 'https://ftp.debian.org/debian'
 PYTHON = sys.executable
-BOARD = os.environ.get('REIMUKS_BOARD', 'w202ds')
 
 
 def board_distribution(name):
     distribution = load_distribution(name)
-    config = json.loads((REPO/'devices'/BOARD/'board.json').read_text())
+    config = json.loads((board_directory()/'board.json').read_text())
     components = config.get('additional_apt_components', [])
     if not isinstance(components, list) or any(
             item not in ('main', 'contrib', 'non-free', 'non-free-firmware') for item in components):
@@ -49,17 +49,21 @@ def select_distribution(name):
 
 def select_board(name):
     global BOARD, BUILD
-    if not name.isidentifier() or not (REPO/'devices'/name/'board.json').is_file():
-        raise ValueError('Unknown board: '+name)
+    if not valid_board(name) or not (REPO/'devices'/name/'board.json').is_file():
+        raise ValueError(f'Unknown board: {name}')
     BOARD = name
     BUILD = build_root(name)
 
 
 def board_directory():
+    if BOARD is None:
+        raise ValueError('This stage requires an explicit board')
     return REPO/'devices'/BOARD
 
 
 def board_build():
+    if BUILD is None:
+        raise ValueError('This stage requires an explicit board')
     return BUILD
 
 
@@ -68,19 +72,11 @@ def kernel_directory():
 
 
 def distribution_build():
-    # Preserve the existing Debian trixie artifacts and configured accounts.
-    base = board_build()
-    return base if DISTRIBUTION['id'] == DEFAULT else base/'distributions'/DISTRIBUTION['id']
+    return distribution_layout(board_build(), DISTRIBUTION['id'], DISTRIBUTION['architecture'])
 
 
 def profile_directory(profile):
     return shared_distribution()/'rootfs'/profile.removeprefix('desktop/')
-
-
-def composition_directory(profile, base_only=False):
-    if base_only:
-        return shared_distribution()/'pack/base'
-    return distribution_build()/'rootfs'/profile.removeprefix('desktop/')/'work'
 
 
 @contextmanager
@@ -93,16 +89,16 @@ def profile_lock(profile):
 
 
 def artifact_directory():
-    return distribution_build()/'artifacts'
+    return board_build()/'artifacts'
 
 
 def shared_distribution():
-    return SHARED_BUILD/'distributions'/DISTRIBUTION['id']/DISTRIBUTION['architecture']
+    return distribution_layout(SHARED_BUILD, DISTRIBUTION['id'], DISTRIBUTION['architecture'])
 
 
 def package_cache(name, *, board=False):
     root = shared_distribution()/'cache'
-    return (root/'boards'/BOARD if board else root)/name
+    return (root/'boards'/board_directory().name if board else root)/name
 
 
 def bind_distribution(directory, refresh_cache=False, distribution=None):
@@ -120,7 +116,9 @@ def bind_distribution(directory, refresh_cache=False, distribution=None):
 def check_rootfs(profile):
     directory = profile_directory(profile)
     check_os_release((directory/'rootfs/usr/lib/os-release').read_text(), DISTRIBUTION)
-    bind_distribution(directory/'work')
+    marker = directory/'work/distribution.json'
+    if not marker.is_file() or json.loads(marker.read_text()) != identity(DISTRIBUTION):
+        raise ValueError(f'Prepared rootfs identity is missing or differs: {directory}')
 
 
 def run(args, **kw):
@@ -137,12 +135,7 @@ def write(path, content, mode=None):
 
 def digest(path):
     with path.open('rb') as f:
-        if hasattr(hashlib, 'file_digest'):
-            return hashlib.file_digest(f, 'sha256').hexdigest()
-        checksum = hashlib.sha256()
-        for block in iter(lambda: f.read(1024 * 1024), b''):
-            checksum.update(block)
-        return checksum.hexdigest()
+        return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 def apt_state(name, arch, profile=None, include_apps=False, board=False):
@@ -357,17 +350,6 @@ def assemble(profile, state):
     return root
 
 
-def apply_accounts(profile, accounts=None):
-    policy = load_accounts(accounts)
-    check_rootfs(profile)
-    root = profile_directory(profile) / 'rootfs'
-    work = profile_directory(profile) / 'work'
-    restore = ['-i', '/work/fakeroot.state'] if (work/'fakeroot.state').exists() else []
-    for command, secret_input in password_operations(policy):
-        proot(root, ['/usr/bin/fakeroot-tcp', *restore, '-s', '/work/fakeroot.state', *command],
-              [f'{work}:/work'], input=secret_input, text=True)
-
-
 def configure_locale(profile, root):
     locale = resolve_profile(profile, DISTRIBUTION).get('locale', 'C.UTF-8')
     if locale != 'C.UTF-8':
@@ -406,10 +388,8 @@ def configure_display(profile, root):
         write(root / 'etc/gdm3/daemon.conf', '[daemon]\nWaylandEnable=true\n')
 
 
-def configure(profile, accounts=None, *, apply_account_config=True):
+def configure(profile):
     os.umask(0o022)
-    accounts = accounts if accounts is not None else DEFAULT_CONFIG
-    load_accounts(accounts)  # Never discover private credentials implicitly during base setup.
     check_rootfs(profile)
     root = profile_directory(profile) / 'rootfs'
     state = package_cache(f'apt-{profile}')
@@ -475,51 +455,28 @@ dpkg-query -W -f='${Package}\\t${Version}\\t${Architecture}\\t${Status}\\n' > /w
     configure_display(profile, root)
     from acceleration import install as install_acceleration
     install_acceleration(root, profile, DISTRIBUTION)
-    if apply_account_config:
-        apply_accounts(profile, accounts)
     (work / 'configured').touch()
 
 
 def main():
     os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['tools', 'fetch', 'assemble', 'configure', 'accounts', 'password'])
+    parser.add_argument('action', choices=['tools', 'fetch', 'assemble', 'configure'])
     parser.add_argument('--offline', action='store_true', help='fetch only; select from the existing authenticated cache without network access')
     parser.add_argument('--profile', choices=['server', 'kde', 'gnome'], default='server')
-    parser.add_argument('--board', default=os.environ.get('REIMUKS_BOARD', 'w202ds'))
     parser.add_argument('--distribution', default=os.environ.get('REIMUKS_DISTRIBUTION', DEFAULT))
-    parser.add_argument('--user', choices=['root', 'reimuks'], default='reimuks', help='Account for the password action')
-    parser.add_argument('--accounts', type=Path, help='Desktop account configuration; defaults to config/accounts.local.json when present')
     args = parser.parse_args()
     if args.offline and args.action != 'fetch':
         parser.error('--offline applies only to fetch')
-    if args.accounts is not None and args.action not in ('configure', 'accounts'):
-        parser.error('--accounts applies only to configure and accounts')
-    select_board(args.board)
     select_distribution(args.distribution)
-    (BUILD / 'logs').mkdir(parents=True, exist_ok=True)
     if args.action == 'tools':
         prepare_tools()
     elif args.action == 'fetch':
         fetch(args.profile, offline=args.offline)
     elif args.action == 'assemble':
         assemble(args.profile, package_cache(f'apt-{args.profile}'))
-    elif args.action == 'configure':
-        configure(args.profile, args.accounts)
-    elif args.action == 'accounts':
-        check_rootfs(args.profile)
-        if not (profile_directory(args.profile)/'work/configured').exists():
-            raise SystemExit('Configure the rootfs before applying its account policy')
-        apply_accounts(args.profile, args.accounts)
     else:
-        check_rootfs(args.profile)
-        root = profile_directory(args.profile) / 'rootfs'
-        work = profile_directory(args.profile) / 'work'
-        if not (work / 'configured').exists():
-            raise SystemExit('Configure the rootfs before setting its login password')
-        proot(root, ['/usr/bin/fakeroot-tcp', '-i', '/work/fakeroot.state',
-                     '-s', '/work/fakeroot.state', '/usr/bin/passwd', args.user],
-              [f'{work}:/work'])
+        configure(args.profile)
 
 
 if __name__ == '__main__':

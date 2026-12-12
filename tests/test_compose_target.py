@@ -38,7 +38,7 @@ class ComposeTarget(unittest.TestCase):
             distribution='debian/trixie', layers=[f'{name}/package.json' for name in layers], **metadata)))
 
     def cli(self, *arguments):
-        return subprocess.run([sys.executable, '-B', str(ENTRY), '--target', 'compose',
+        return subprocess.run([sys.executable, '-B', str(ENTRY),
                                '--compose-config', str(self.target), '--package-root', str(self.pool),
                                '--output', str(self.output), *arguments], text=True, capture_output=True)
 
@@ -167,7 +167,7 @@ class ComposeTarget(unittest.TestCase):
         self.target.write_text(json.dumps(dict(
             schema=1, id='remote-workstation', architecture='arm64', board='w202ds',
             distribution='debian/trixie', extends='base.json', app_overlays=['remote'],
-            user_overlays=['passkey'])))
+            user_overlays=['private/w202ds/passkey/package.json'])))
 
         build = self.cli('--app-overlay', 'gui-test')
         self.assertEqual(build.returncode, 0, build.stderr)
@@ -243,7 +243,7 @@ class ComposeTarget(unittest.TestCase):
         wallpaper.write_bytes(bytes.fromhex(
             '89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c02'
             '0000000b4944415478da63fcff1f0003030200ef80575f0000000049454e44ae426082'))
-        args = ('--user-input-root', str(sources), '--user-overlay', 'passkey',
+        args = ('--user-input-root', str(sources/'w202ds'), '--user-overlay', 'passkey',
                 '--user-overlay', f'kde-theme={wallpaper}')
         plan = self.cli(*args, '--plan')
         self.assertEqual(plan.returncode, 0, plan.stderr)
@@ -264,6 +264,8 @@ class ComposeTarget(unittest.TestCase):
             with tarfile.open(fileobj=bundle.extractfile('layers/kde-theme/kde-theme-overlay.tar.gz')) as overlay:
                 self.assertEqual(overlay.extractfile('home/reimuks/Pictures/Wallpapers/reimuks-wallpaper.png').read(),
                                  wallpaper.read_bytes())
+                self.assertEqual(overlay.extractfile('home/reimuks/.config/kwalletrc').read(),
+                                 b'[Wallet]\nEnabled=false\n')
 
     @unittest.skipUnless(shutil.which('openssl'), 'requires openssl for TLS fixtures')
     def test_rexeterm_only_packages_board_credentials_and_an_arm64_server(self):

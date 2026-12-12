@@ -28,6 +28,36 @@ class CleanPackaging(unittest.TestCase):
         self.assertIn(b'root:$6$example:',result)
         self.assertEqual(len(result.splitlines()),3)
 
+    def test_passkey_merge_preserves_installed_shadow_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            original = base/'base.tar'
+            locked = b'reimuks:!:1:0:99999:7:::\n'
+            password = b'reimuks:$6$example:1:0:99999:7:::\n'
+            with tarfile.open(original, 'w') as tf:
+                for name, contents, gid, mode in (
+                    ('etc/group', b'shadow:x:42:\n', 0, 0o644),
+                    ('etc/shadow', locked, 42, 0o640),
+                    ('usr/sbin/unix_chkpwd', b'helper', 42, 0o2755),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.uid, info.gid, info.mode = 0, gid, mode
+                    info.size = len(contents)
+                    tf.addfile(info, io.BytesIO(contents))
+            source = base/'private'
+            (source/'etc').mkdir(parents=True)
+            shadow = source/'etc/shadow'
+            shadow.write_bytes(password)
+            shadow.chmod(0o600)
+            overlay = base/'private.tar.gz'
+            result = base/'deployment.tar.gz'
+            user_overlay.pack(source, overlay)
+            user_overlay.merge(original, overlay, result)
+            with tarfile.open(result) as tf:
+                entry = tf.getmember('etc/shadow')
+                self.assertEqual((entry.uid, entry.gid, entry.mode), (0, 42, 0o640))
+                self.assertEqual(tf.extractfile(entry).read(), password)
+
     def test_host_python_caches_in_source_templates_never_enter_rootfs(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=Path(tmp)/'source';root=Path(tmp)/'root';root.mkdir()
@@ -108,21 +138,23 @@ class CleanPackaging(unittest.TestCase):
             recipe = board_root/'example.json'
             with patch.object(rootfs_target, 'resolve_layers', side_effect=ValueError('missing input')):
                 with self.assertRaisesRegex(ValueError, 'missing input'):
-                    rootfs_target.assemble(recipe, pool, output, device_root=board_root, clean=True)
+                    rootfs_target.assemble(recipe, pool, output, build_root=board_root,
+                                           device_input_root=board_root/'inputs', clean=True)
             self.assertEqual(output.read_bytes(), b'old image')
             output.unlink()
             output.symlink_to(cached)
             with self.assertRaisesRegex(ValueError, 'regular rootfs archive'):
-                rootfs_target.assemble(recipe, pool, output, device_root=board_root, clean=True)
+                rootfs_target.assemble(recipe, pool, output, build_root=board_root,
+                                       device_input_root=board_root/'inputs', clean=True)
             self.assertEqual(cached.read_bytes(), b'download')
 
-    def test_legacy_contaminated_staging_is_rejected(self):
+    def test_distribution_requires_clean_prepared_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp);work=base/'work';work.mkdir()
             (work/'configured').touch();(work/'dpkg-audit.txt').touch()
-            with patch.object(rootfs_pack,'validate_board_inputs'),patch.object(rootfs_pack.backend,'check_rootfs'),patch.object(rootfs_pack.backend,'profile_directory',return_value=base):
+            with patch.object(rootfs_pack.backend,'check_rootfs'),patch.object(rootfs_pack.backend,'profile_directory',return_value=base):
                 with self.assertRaisesRegex(SystemExit,'reassemble'):
-                    rootfs_pack.rootfs('kde')
+                    rootfs_pack.distribution_rootfs()
 
     def test_private_package_merge_preserves_base_and_account_ownership(self):
         with tempfile.TemporaryDirectory() as tmp:

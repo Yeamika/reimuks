@@ -18,7 +18,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
-from output_paths import board_root
+from output_paths import build_root
 DEVICES = ROOT/'devices/w202ds/kernel/Devices'
 SOURCE = ROOT/'devices/w202ds/overlays/w202ds-hardwarepack2/src/device-controls/source'
 KDE = ROOT/'devices/w202ds/overlays/w202ds-kde-hardwareuipack/src/kde/session'
@@ -31,7 +31,7 @@ class NativeControlsTest(unittest.TestCase):
         cls.cc = os.environ.get('W202_NATIVE_CC') or shutil.which('cc')
         if not cls.cc:
             raise unittest.SkipTest('Set W202_NATIVE_CC to a native C compiler')
-        cls.out = board_root('w202ds')/'device-controls/tests'
+        cls.out = build_root('w202ds')/'device-controls/tests'
         cls.out.mkdir(parents=True, exist_ok=True)
         include = DEVICES/'userspace-common/source'
         flags = ['-std=gnu11', '-O1', '-g', '-DW202_TESTING', '-Wall', '-Wextra',
@@ -56,7 +56,8 @@ class NativeControlsTest(unittest.TestCase):
                   '-I'+str(DEVICES/'hall/userspace/source'),
                   '-I'+str(DEVICES/'modem/userspace/runtime')]
         for name, files in sources.items():
-            subprocess.run([cls.cc, *flags, *map(str, files), '-o', str(cls.out/name)], check=True)
+            libs = ['-l:libsystemd.so.0'] if name == 'kde' else []
+            subprocess.run([cls.cc, *flags, *map(str, files), *libs, '-o', str(cls.out/name)], check=True)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -71,6 +72,7 @@ class NativeControlsTest(unittest.TestCase):
         self.state_path = self.path/'state.json'
         self.env = dict(os.environ, W202_COMMAND_ROOT=str(self.commands),
                         W202_FAKE_STATE=str(self.state_path), W202_FAKE_LOG=str(self.log),
+                        DBUS_SESSION_BUS_ADDRESS=f'unix:path={self.path}/absent-session-bus',
                         W202_SYSFS_ROOT=str(self.path/'sys'), XDG_RUNTIME_DIR=str(self.path))
         stub = '''#!INTERPRETER
 import json, os, pathlib, sys
@@ -85,7 +87,8 @@ if name=='busctl':
     else: print('{}')
 elif name=='pkexec': sys.exit(1 if s.get('denied') else 0)
 elif name=='w202-device-controls': print(json.dumps(s['shared'])); sys.exit(0 if s['shared'].get('ok') else 1)
-elif name=='w202-rotation': print(json.dumps(s['rotation']))
+elif name=='w202-rotation':
+    print(json.dumps(dict(s['rotation'], enabled=sys.argv[1]=='on')))
 elif name=='w202-tablet-mode': pass
 elif name=='gsettings':
     if s.get('settings_missing'): sys.exit(1)
@@ -176,13 +179,26 @@ else:
         _, self.state['shared'] = self.run_control('controls','status')
         p,v=self.run_control('kde','wifi-off')
         self.assertEqual(p.returncode,0)
-        self.assertTrue(v['states']['rotation'])
-        self.assertFalse(v['states']['tablet'])
+        self.assertIsNone(v['states']['rotation'])
+        self.assertIsNone(v['states']['tablet'])
+        self.assertFalse(v['capabilities']['rotation']['available'])
         self.assertEqual(v['power'],self.state['power'])
         p,v=self.run_control('kde','tablet-on')
         self.assertEqual(p.returncode,0)
         calls=[json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertTrue(any(x[1:]==['on'] and x[0].endswith('w202-tablet-mode') for x in calls))
+        self.assertFalse(any(x[0].endswith('w202-rotation') for x in calls))
+
+    def test_kde_rotation_action_returns_its_readback(self):
+        _, self.state['shared'] = self.run_control('controls', 'status')
+        for action in ('on', 'off'):
+            p, value = self.run_control('kde', 'rotation-'+action)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(value['states']['rotation'], action == 'on')
+            self.assertFalse(value['states']['tablet'])
+        calls = [json.loads(x) for x in self.log.read_text().splitlines()]
+        self.assertEqual([x[1:] for x in calls if x[0].endswith('w202-rotation')],
+                         [['on'], ['off']])
 
     def test_de_adapters_keep_the_same_hardware_payload_and_future_fields(self):
         _, self.state['shared'] = self.run_control('controls', 'status')

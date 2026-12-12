@@ -32,7 +32,7 @@ class PolarisRegistrationTest(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_supported_targets_plan_without_backend_builds(self):
-        targets = ['kernel', 'kernel-runtime', 'uefi', 'efi', 'initramfs', 'userspace', 'rootfs']
+        targets = ['kernel', 'kernel-runtime', 'uefi', 'efi', 'initramfs', 'userspace']
         result = self.cli('--target', *targets, '--profile', 'desktop/server', '--plan')
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = json.loads(result.stdout)
@@ -41,14 +41,14 @@ class PolarisRegistrationTest(unittest.TestCase):
         self.assertEqual(plan['profiles'], ['server'])
 
     def test_server_profile_is_layered_and_unported_desktops_fail(self):
-        plan = self.cli('--target', 'userspace', 'rootfs', '--profile', 'desktop/server', '--plan')
+        plan = self.cli('--target', 'userspace', '--profile', 'desktop/server', '--plan')
         self.assertEqual(plan.returncode, 0, plan.stderr)
         self.assertEqual(json.loads(plan.stdout)['board'], 'polaris')
         for profile in ('desktop/kde', 'desktop/gnome', 'desktop/niri'):
             with self.subTest(profile=profile):
-                result = self.cli('--target', 'rootfs', '--profile', profile)
+                result = self.cli('--target', 'userspace', '--profile', profile)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn('placeholder', result.stderr)
+                self.assertIn('Unsupported userspace profile', result.stderr)
                 self.assertNotIn('Traceback', result.stderr)
 
     def test_server_overlay_selection_is_board_scoped(self):

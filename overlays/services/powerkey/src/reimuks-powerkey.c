@@ -22,7 +22,7 @@ static const char *setting(const char *name)
     return value && *value ? value : NULL;
 }
 
-static int open_power_key(const char *expected_name)
+static int open_power_key(const char *expected_name, bool grab)
 {
     glob_t paths = {0};
     int selected = -1;
@@ -37,8 +37,9 @@ static int open_power_key(const char *expected_name)
             !strcmp(name, expected_name)) {
             int clockid = CLOCK_MONOTONIC;
             if (ioctl(fd, EVIOCSCLOCKID, &clockid) == 0 &&
-                ioctl(fd, EVIOCGRAB, 1) == 0) {
-                printf("watching %s (%s)\n", paths.gl_pathv[i], name);
+                (!grab || ioctl(fd, EVIOCGRAB, 1) == 0)) {
+                printf("watching %s (%s, %s)\n", paths.gl_pathv[i], name,
+                       grab ? "exclusive" : "shared");
                 selected = fd;
                 break;
             }
@@ -89,10 +90,33 @@ static int dispatch_action(const char *action)
         return run_action("/usr/bin/systemctl", action ? action : "poweroff");
     if (!strcmp(action, "display-toggle"))
         return run_action("/usr/libexec/reimuks-display-toggle", NULL);
+    if (!strcmp(action, "power-menu"))
+        return run_action("/usr/libexec/reimuks-power-menu", NULL);
     if (!strcmp(action, "ignore"))
         return 0;
     fprintf(stderr, "unsupported power-key action: %s\n", action);
     return -1;
+}
+
+static void handle_press(const char *kind, const char *action)
+{
+    if (!strcmp(action, "ignore"))
+        return;
+    printf("%s press: %s\n", kind, action);
+    if (dispatch_action(action))
+        perror("power-key action");
+}
+
+static int hold_timeout(const struct reimuks_powerkey_state *state, uint64_t limit)
+{
+    if (!state->pressed || state->long_sent)
+        return -1;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+        return -1;
+    uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    uint64_t deadline = state->started + limit;
+    return now < deadline ? (int)(deadline - now) : 0;
 }
 
 int main(void)
@@ -100,6 +124,9 @@ int main(void)
     const char *input_name = setting("REIMUKS_POWERKEY_INPUT_NAME");
     const char *short_action = setting("REIMUKS_POWERKEY_SHORT_ACTION");
     const char *long_action = setting("REIMUKS_POWERKEY_LONG_ACTION");
+    const char *grab_mode = setting("REIMUKS_POWERKEY_GRAB");
+    bool grab = !grab_mode || strcmp(grab_mode, "0") != 0;
+    uint64_t limit = short_press_limit();
     struct reimuks_powerkey_state state = {0};
     struct input_event events[16];
     bool dropped = false;
@@ -108,18 +135,26 @@ int main(void)
         return 2;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
-    int fd = open_power_key(input_name);
+    int fd = open_power_key(input_name, grab);
     if (fd < 0) {
         fprintf(stderr, "power-key input unavailable: %s\n", input_name);
         return 1;
     }
     for (;;) {
         struct pollfd pending = {.fd = fd, .events = POLLIN};
-        int rc = poll(&pending, 1, -1);
+        // A menu should appear while the key is held. Other actions still run on release.
+        int timeout = long_action && !strcmp(long_action, "power-menu") ?
+                      hold_timeout(&state, limit) : -1;
+        int rc = poll(&pending, 1, timeout);
         if (rc < 0 && errno == EINTR)
             continue;
         if (rc < 0 || pending.revents & (POLLERR | POLLHUP | POLLNVAL))
             break;
+        if (rc == 0) {
+            state.long_sent = true;
+            handle_press("long", long_action);
+            continue;
+        }
         ssize_t size = read(fd, events, sizeof(events));
         if (size < 0 && (errno == EINTR || errno == EAGAIN))
             continue;
@@ -137,12 +172,11 @@ int main(void)
                               event->input_event_usec / 1000;
                 enum reimuks_powerkey_event_result result =
                     reimuks_powerkey_event(&state, event->value, ms,
-                                           short_press_limit());
-                if ((result == REIMUKS_POWERKEY_SHORT_PRESS &&
-                     dispatch_action(short_action ? short_action : "poweroff")) ||
-                    (result == REIMUKS_POWERKEY_LONG_PRESS &&
-                     dispatch_action(long_action ? long_action : "ignore")))
-                    perror("power-key action");
+                                           limit);
+                if (result == REIMUKS_POWERKEY_SHORT_PRESS)
+                    handle_press("short", short_action ? short_action : "poweroff");
+                else if (result == REIMUKS_POWERKEY_LONG_PRESS)
+                    handle_press("long", long_action ? long_action : "ignore");
             }
         }
     }

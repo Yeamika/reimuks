@@ -6,6 +6,7 @@
 
 struct reimuks_powerkey_state {
     bool pressed;
+    bool long_sent;
     uint64_t started;
 };
 
@@ -21,10 +22,11 @@ reimuks_powerkey_event(struct reimuks_powerkey_state *state, int value,
 {
     if (value == 1 && !state->pressed) {
         state->pressed = true;
+        state->long_sent = false;
         state->started = time_ms;
     } else if (value == 0 && state->pressed) {
         state->pressed = false;
-        if (time_ms < state->started)
+        if (state->long_sent || time_ms < state->started)
             return REIMUKS_POWERKEY_NO_ACTION;
         return time_ms - state->started < short_press_ms ?
             REIMUKS_POWERKEY_SHORT_PRESS : REIMUKS_POWERKEY_LONG_PRESS;

@@ -5,10 +5,13 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QDebug>
-#include <QDBusInterface>
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QDBusReply>
+#include <QDBusVirtualObject>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopedValueRollback>
 #include <QTextStream>
 #include <libudev.h>
 #include <cstring>
@@ -17,15 +20,22 @@
 #include <KScreen/Output>
 #include <KScreen/SetConfigOperation>
 #include <stdexcept>
+#include "bus-name.h"
 
 using Policy = KScreen::Output::AutoRotatePolicy;
+
+static QDBusReply<QVariantMap> tabletModeState()
+{
+    auto request = QDBusMessage::createMethodCall("org.kde.KWin", "/org/kde/KWin",
+        "org.freedesktop.DBus.Properties", "GetAll");
+    request << QStringLiteral("org.kde.KWin.TabletModeManager");
+    return QDBusConnection::sessionBus().call(request);
+}
 
 // Only external keyboard input devices, not gpio power/volume keys or virtual keyboards.
 static bool keyboardAttached()
 {
-    QDBusInterface manager("org.kde.KWin", "/org/kde/KWin",
-        "org.freedesktop.DBus.Properties", QDBusConnection::sessionBus());
-    QDBusReply<QVariantMap> reply = manager.call("GetAll", "org.kde.KWin.TabletModeManager");
+    const auto reply = tabletModeState();
     if (reply.isValid() && reply.value().value("tabletModeAvailable").toBool())
         return !reply.value().value("tabletMode").toBool();
     auto *context = udev_new();
@@ -91,6 +101,57 @@ static KScreen::OutputPtr panel(const KScreen::ConfigPtr &config)
     return selected;
 }
 
+static QByteArray rotationStatus(const KScreen::OutputPtr &output)
+{
+    const auto reply = tabletModeState();
+    if (!reply.isValid()) throw std::runtime_error("无法读取 KDE 平板模式");
+    const auto mode = reply.value();
+    const auto policy = output->autoRotatePolicy();
+    QJsonObject result;
+    result["enabled"] = policy != Policy::Never;
+    result["tablet_mode"] = mode.value("tabletMode").toBool();
+    result["tablet_available"] = mode.value("tabletModeAvailable").toBool();
+    result["policy"] = policy == Policy::Never ? "locked" :
+        policy == Policy::InTabletMode ? "tablet" : "always";
+    return QJsonDocument(result).toJson(QJsonDocument::Compact);
+}
+
+// Serve live reads from the existing Wayland client. A read never changes the
+// rotation policy or launches another Qt process.
+class RotationStatusObject final : public QDBusVirtualObject
+{
+public:
+    explicit RotationStatusObject(bool &busy) : m_busy(busy) {}
+
+    QString introspect(const QString &) const override
+    {
+        return QStringLiteral("<interface name=\"" W202_ROTATION_SERVICE "\">"
+            "<method name=\"" W202_ROTATION_GET_STATUS "\">"
+            "<arg name=\"status\" type=\"s\" direction=\"out\"/>"
+            "</method></interface>");
+    }
+
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override
+    {
+        if (message.interface() != W202_ROTATION_SERVICE ||
+            message.member() != W202_ROTATION_GET_STATUS) return false;
+        if (!message.signature().isEmpty())
+            return bus.send(message.createErrorReply(QDBusError::InvalidArgs, QStringLiteral("Expected no arguments")));
+        // KScreen's synchronous operation runs a nested event loop.
+        if (m_busy)
+            return bus.send(message.createErrorReply(QDBusError::LimitsExceeded, QStringLiteral("Rotation backend busy")));
+        const QScopedValueRollback<bool> guard(m_busy, true);
+        try {
+            return bus.send(message.createReply(QString::fromUtf8(rotationStatus(panel(readConfig())))));
+        } catch (const std::exception &error) {
+            return bus.send(message.createErrorReply(QDBusError::Failed, QString::fromUtf8(error.what())));
+        }
+    }
+
+private:
+    bool &m_busy;
+};
+
 static void lockForKeyboard()
 {
     if (!keyboardAttached()) return;
@@ -122,17 +183,7 @@ int main(int argc, char **argv)
                 if (output->autoRotatePolicy() != (command == "on" ? Policy::InTabletMode : Policy::Never))
                     throw std::runtime_error("自动旋转策略读回不一致");
             }
-            QDBusInterface manager("org.kde.KWin", "/org/kde/KWin",
-                "org.freedesktop.DBus.Properties", QDBusConnection::sessionBus());
-            QDBusReply<QVariantMap> reply = manager.call("GetAll", "org.kde.KWin.TabletModeManager");
-            if (!reply.isValid()) throw std::runtime_error("无法读取 KDE 平板模式");
-            QJsonObject result;
-            result["enabled"] = output->autoRotatePolicy() != Policy::Never;
-            result["tablet_mode"] = reply.value().value("tabletMode").toBool();
-            result["tablet_available"] = reply.value().value("tabletModeAvailable").toBool();
-            result["policy"] = output->autoRotatePolicy() == Policy::Never ? "locked" :
-                output->autoRotatePolicy() == Policy::InTabletMode ? "tablet" : "always";
-            QTextStream(stdout) << QJsonDocument(result).toJson(QJsonDocument::Compact) << '\n';
+            QTextStream(stdout) << rotationStatus(output) << '\n';
             return 0;
         } catch (const std::exception &error) {
             QTextStream(stderr) << error.what() << '\n';
@@ -146,19 +197,25 @@ int main(int argc, char **argv)
     }
     if (app.arguments().contains(QStringLiteral("--watch"))) {
         app.setQuitOnLastWindowClosed(false);
-        QTimer timer;
         bool busy = false;
+        RotationStatusObject status(busy);
+        auto bus = QDBusConnection::sessionBus();
+        if (!bus.registerVirtualObject(W202_ROTATION_PATH, &status) ||
+            !bus.registerService(W202_ROTATION_SERVICE)) {
+            qWarning() << "Cannot register the rotation status service:" << bus.lastError().message();
+            return 1;
+        }
+        QTimer timer;
         QString previousError;
         auto enforce = [&] {
             if (busy) return;
-            busy = true;
+            const QScopedValueRollback<bool> guard(busy, true);
             try { lockForKeyboard(); previousError.clear(); }
             catch (const std::exception &error) {
                 const auto message = QString::fromUtf8(error.what());
                 if (message != previousError) qWarning().noquote() << message;
                 previousError = message;
             }
-            busy = false;
         };
         QObject::connect(&timer, &QTimer::timeout, &app, enforce);
         timer.start(2000);

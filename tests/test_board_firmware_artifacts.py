@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 from board_userspace import install_component, validate_rootfs_inputs
-import pack
 
 
 class FirmwareArtifacts(unittest.TestCase):
@@ -61,13 +60,6 @@ class FirmwareArtifacts(unittest.TestCase):
                 with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'Missing test-controller'):
                     validate_rootfs_inputs(self.base, profile)
         self.assertFalse((self.root/self.name).exists())
-
-    def test_board_validation_precedes_distribution_access(self):
-        with patch.object(pack, 'validate_board_inputs', side_effect=ValueError('missing firmware')), \
-             patch.object(pack.backend, 'check_rootfs') as distribution:
-            with self.assertRaisesRegex(ValueError, 'missing firmware'):
-                pack.rootfs('gnome')
-            distribution.assert_not_called()
 
     def test_hash_cannot_refer_to_an_undeclared_file(self):
         self.data['required'] = []

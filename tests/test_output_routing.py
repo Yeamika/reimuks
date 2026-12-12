@@ -37,10 +37,15 @@ class OutputRouting(unittest.TestCase):
         build.SHARED_BUILD = self.base/'shared'
 
     def test_defaults_are_separate_for_each_board(self):
-        self.assertEqual(output_paths.build_root('w202ds', repo=self.base),
-                         self.base/'build/boards/w202ds')
-        self.assertEqual(output_paths.build_root('polaris', repo=self.base),
-                         self.base/'build/boards/polaris')
+        old_output = self.base/'devices/w202ds/boot/output'
+        old_output.parent.mkdir(parents=True)
+        old_output.symlink_to(self.base/'old-boot', target_is_directory=True)
+        for board in ('w202ds', 'polaris'):
+            with self.subTest(board=board):
+                root = self.base/'build/boards'/board
+                self.assertEqual(output_paths.build_root(board, repo=self.base), root)
+                self.assertEqual(output_paths.boot_paths(board, repo=self.base),
+                                 (root/'boot/work', root/'artifacts/boot', root/'boot-sources'))
         self.assertFalse((self.base/'build').exists())
 
     def test_project_selection_moves_board_outputs_but_preserves_shared_packages(self):
@@ -80,12 +85,16 @@ class OutputRouting(unittest.TestCase):
     def test_plan_reports_external_root_without_creating_it(self):
         output = self.base/'external'
         result = subprocess.run([sys.executable, '-B', str(ROOT/'reimuks.py'),
-                                 '--board', 'w202ds', '--target', 'initramfs',
+                                 '--board', 'w202ds', '--target', 'efi',
                                  '--build-root', str(output), '--plan'],
+                                env=dict(os.environ, REIMUKS_BOOT_ROOT=str(self.base/'old-boot')),
                                 check=True, text=True, capture_output=True)
         plan = json.loads(result.stdout)
         self.assertEqual(plan['build_root'], str(output))
         self.assertEqual(plan['shared_build'], str(ROOT/'build'))
+        self.assertEqual(plan['boot_work'], str(output/'boot/work'))
+        self.assertEqual(plan['boot_output'], str(output/'artifacts/boot'))
+        self.assertEqual(plan['source_cache'], str(output/'boot-sources'))
         self.assertFalse(output.exists())
 
     def test_distribution_build_does_not_load_a_board(self):
@@ -97,7 +106,7 @@ class OutputRouting(unittest.TestCase):
                                 text=True, capture_output=True, check=True)
         self.assertFalse(json.loads(result.stdout)['board_required'])
 
-    def test_board_dependency_install_is_offline_and_does_not_change_distro_source(self):
+    def test_board_dependency_cache_is_offline_and_does_not_change_distro_source(self):
         import layers
         build.select_board('w202ds')
         state = build.package_cache('apt-board-server', board=True)
@@ -110,18 +119,7 @@ class OutputRouting(unittest.TestCase):
             'archives': {package.name: build.digest(package)}}))
         with patch.object(build, 'apt', side_effect=AssertionError('unexpected network')):
             self.assertEqual(layers.fetch_board('server'), state)
-        work = self.base/'board-work'
-        work.mkdir()
-        saved = work/'fakeroot.state'
-        saved.write_text('ownership')
-        manifest = {'packages': [{'file': 'board.deb'}]}
-        with patch.object(layers, 'pack_board', return_value=manifest), \
-                patch.object(build, 'artifact_directory', return_value=self.base/'board-artifacts'), \
-                patch.object(build, 'proot') as runner:
-            layers.install_packages(self.base/'rootfs', work, saved, 'server')
-        script = (work/'install-layers.sh').read_text()
-        self.assertIn('/board-packages/dependency.deb', script)
-        self.assertIn(f'{state}/archives:/board-packages', runner.call_args.args[2])
+        self.assertEqual(layers.checked_board_cache('server'), (state, [package]))
         self.assertFalse(build.profile_directory('server').exists())
         package.write_bytes(b'changed dependency')
         with self.assertRaisesRegex(ValueError, 'changed'):

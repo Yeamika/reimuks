@@ -4,6 +4,8 @@
     "pipewire-audio",
     "iio-sensor-proxy",
     "network-manager",
+    "dnsmasq-base",
+    "nftables",
     "modemmanager",
     "upower",
     "libinput10",
@@ -25,6 +27,8 @@
     "pipewire-audio",
     "iio-sensor-proxy",
     "network-manager",
+    "dnsmasq-base",
+    "nftables",
     "modemmanager",
     "upower"
   ]

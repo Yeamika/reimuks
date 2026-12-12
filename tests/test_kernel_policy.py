@@ -1,13 +1,17 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
-from pack import validate_kernel_config
+from pack import backend, validate_kernel_config
 
 
 class KernelPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(backend, 'BOARD', 'w202ds'))
+
     def test_accepts_normal_initramfs_kernel(self):
         validate_kernel_config('''
 CONFIG_CMDLINE="console=tty1 loglevel=4"

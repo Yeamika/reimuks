@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Select a board and delegate boot firmware compilation to its board project."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -10,27 +11,32 @@ import shutil
 import subprocess
 import sys
 from verify_boot import verify
-from output_paths import boot_paths, temporary_environment
+from output_paths import boot_layout, build_root, temporary_environment
+from boards import boards
 
 REPO = Path(__file__).resolve().parents[1]
 
 
-def boards():
-    result = {}
-    for file in sorted((REPO/'devices').glob('*/board.json')):
-        config = json.loads(file.read_text())
-        if config.get('schema') != 1 or config.get('board') != file.parent.name:
-            raise ValueError(f'invalid board description: {file}')
-        result[file.parent.name] = (file.parent, config)
-    return result
+def previous_manifest(output, board):
+    receipt = output/'firmware-manifest.json'
+    if not receipt.exists():
+        return {}
+    previous = json.loads(receipt.read_text())
+    if previous.get('schema') != 1 or previous.get('board') != board or 'builds' not in previous:
+        raise ValueError(f'Boot output is not a publication for board {board}: {output}')
+    if any(part.get('board') != board for part in previous['builds']):
+        raise ValueError(f'Boot output builds do not match {board}: {output}')
+    return previous
 
 
-def publish(work, output):
+def publish(work, output, *, board, stage):
     """Replace this stage's artifacts while retaining the other stage's identity."""
     verify(work, 'firmware-manifest.json')
     current = json.loads((work/'firmware-manifest.json').read_text())
+    if current.get('board') != board or current.get('stage') != stage:
+        raise ValueError(f'Boot builder receipt does not match {board}/{stage}')
     receipt = output/'firmware-manifest.json'
-    previous = json.loads(receipt.read_text()) if receipt.is_file() else {}
+    previous = previous_manifest(output, board)
     builds = []
     for build in previous.get('builds', []):
         if current['stage'] == 'all' or build['stage'] == current['stage']:
@@ -69,40 +75,44 @@ def publish(work, output):
     (output/'verification.json').write_text(json.dumps(result, indent=2)+'\n')
 
 
-def build_board(board, directory, config, stage, output, source_cache=None, jobs=4, inputs=None):
+def build_board(board, directory, config, stage, output=None, source_cache=None,
+                jobs=4, inputs=None, *, root=None):
     required = {'uefi', 'efi'} if stage == 'all' else {stage}
-    supported = config.get('supported_targets')
-    if supported is not None and not required.issubset(supported):
+    if not required.issubset(config.get('supported_targets', [])):
         raise ValueError(config.get('unavailable_reason', 'selected board boot targets are not implemented'))
-    builder = (directory/config['boot_builder']).resolve()
+    reference = Path(config['boot_builder'])
+    if reference.is_absolute() or '..' in reference.parts:
+        raise ValueError('Invalid board boot builder path')
+    builder = (directory/reference).resolve()
     boot = (directory/'boot').resolve()
-    if boot not in builder.parents or not builder.is_file():
-        raise ValueError('board boot builder must exist inside the linked boot project')
-    work, _, default_cache = boot_paths(board, repo=REPO)
-    source_cache = source_cache or default_cache
-    output = output.resolve()
-    if output == work.resolve() or work.resolve() in output.parents or output in work.resolve().parents:
-        raise ValueError('artifact directory must be separate from the boot work directory')
-    work.parent.mkdir(parents=True, exist_ok=True)
-    with (work.parent/(board+'.lock')).open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if not any(builder.is_relative_to(p) for p in (directory.resolve(), boot)) or not builder.is_file():
+        raise ValueError('Board boot builder must belong to the board or its boot source project')
+    work, output, source_cache = boot_layout(build_root(board, repo=REPO, override=root),
+                                            output=output, source_cache=source_cache)
+    if any(path.is_relative_to(boot) or boot.is_relative_to(path) for path in (work.resolve(), output)):
+        raise ValueError('Boot work and artifacts must be outside the boot source project')
+    if inputs is not None and not inputs.is_file():
+        raise ValueError('Boot inputs must name an existing JSON file')
+    with ExitStack() as stack:
+        for path in {work.with_name('work.lock'), output.with_name('.'+output.name+'.lock')}:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock = stack.enter_context(path.open('a'))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        previous_manifest(output, board)
         if work.is_symlink():
             raise ValueError('boot work directory must not be a symlink')
         if work.exists():
             shutil.rmtree(work)
         argv = [sys.executable, str(builder), '--output', str(work.resolve()),
-                '--stage', stage, '--jobs', str(jobs), '--kernel-source', str((directory/'kernel').resolve())]
-        if source_cache:
-            argv += ['--source-cache', str(source_cache.resolve())]
-        default_inputs = directory/'boot-inputs.local.json'
-        if stage != 'efi' and (inputs or default_inputs.is_file()):
-            argv += ['--inputs', str((inputs or default_inputs).resolve())]
+                '--stage', stage, '--jobs', str(jobs), '--source-cache', str(source_cache)]
+        if inputs:
+            argv += ['--inputs', str(inputs.resolve())]
         env = temporary_environment(work.parent)
         env.setdefault('CARGO_HOME', str(work.parent/'cargo'))
         # Set defaults only for this invocation, leaving the shared runtime free
         # to choose its own outputs when used by another platform.
         subprocess.run(argv, check=True, env=env)
-        publish(work, output)
+        publish(work, output, board=board, stage=stage)
         shutil.rmtree(work)
     print('Boot artifacts: '+str(output))
 
@@ -121,17 +131,17 @@ def main():
     a = p.parse_args()
     if a.action == 'list':
         for name, (_, config) in registry.items():
-            print(f'{name}: {config["architecture"]}; profiles: {", ".join(config["profiles"])}')
+            stages = {'efi', 'uefi'} & set(config.get('supported_targets', []))
+            if stages:
+                print(f'{name}: {config["architecture"]}; {", ".join(sorted(stages))}')
         return
     if not a.board or a.jobs < 1:
         p.error('build requires --board and positive --jobs')
     directory, config = registry[a.board]
-    if a.build_root:
-        os.environ['REIMUKS_BUILD_ROOT'] = str(a.build_root.expanduser().resolve())
-    output = a.output or boot_paths(a.board, repo=REPO)[1]
     try:
-        build_board(a.board, directory, config, a.stage, output, a.source_cache, a.jobs, a.inputs)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        build_board(a.board, directory, config, a.stage, a.output, a.source_cache,
+                    a.jobs, a.inputs, root=a.build_root)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         p.exit(1, str(error)+'\n')
 
 

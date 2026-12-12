@@ -15,6 +15,7 @@ from debian_overlay import adapt, reuse_package
 from distributions import DEFAULT, load_distribution
 from output_paths import shared_root
 from overlay_package import staging
+from kernel_runtime import revise
 
 
 BOARD = 'w202ds'
@@ -33,12 +34,17 @@ def bundle(pool, seed, output, distribution, architecture):
         for name, path in source.items():
             if not name.endswith('.deb') or digest(path) != data['files'][name]:
                 raise ValueError(f'Invalid cached hardware input: {name}')
-            reuse_package(path, export/name)
-            records[name] = data['files'][name]
+            if name == KERNEL_RUNTIME+'.deb':
+                revise(path, export/name)
+                records[name] = digest(export/name)
+            else:
+                reuse_package(path, export/name)
+                records[name] = data['files'][name]
         if KERNEL_RUNTIME+'.deb' not in records or PACK2+'.deb' in records:
             raise ValueError('Expected the shared kernel runtime and separate Pack2 sources')
         pack2 = adapt(receipt, export, name=PACK2, kind='hardwarepack2', architecture=architecture,
-                      depends=[KERNEL_RUNTIME, 'iw', 'pkexec', 'python3', 'upower'])
+                      depends=[KERNEL_RUNTIME, 'iw', 'pkexec', 'python3', 'upower',
+                               'bluez (>= 5.82)', 'libsystemd0'])
         records[pack2['file']] = pack2['sha256']
         (export/'package.json').write_text(json.dumps(dict(
             schema=1, id='debian-hardware-adapter', **target,

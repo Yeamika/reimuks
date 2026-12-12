@@ -115,7 +115,7 @@ TestCase {
     }
     function test_master_on_selects_neither_mode() {
         flow.setRadio(true);
-        flow.completeOperation("radio-on", {ok:true, mode:"off", radio:false});
+        flow.completeOperation("radio-on", {ok:true, mode:"idle", radio:true});
         compare(flow.mode, "idle");
         verify(flow.radioEnabled);
         verify(flow.suppressScanning);
@@ -139,5 +139,29 @@ TestCase {
     function test_external_ap_suppresses_scans() {
         flow.accessPointActive = true;
         verify(flow.suppressScanning);
+    }
+    function test_reactivating_hotspot_keeps_wifi_on_data() {
+        return [{tag: "ssid disappeared", signal: "ssid"},
+                {tag: "connection disabled", signal: "handler"}];
+    }
+    function test_reactivating_hotspot_keeps_wifi_on(data) {
+        flow.mode = "ap";
+        flow.accessPointActive = true;
+        flow.nativeHotspotActive = true;
+        config.hotspotConnectionPath = "/active/old";
+        if (data.signal === "ssid") {
+            flow.accessPointActive = false;
+        } else {
+            backend.hotspotDisabled();
+        }
+        verify(!flow.busy);
+        verify(!flow.nativeHotspotActive);
+        compare(config.hotspotConnectionPath, "");
+        compare(operations.count, 1);
+        compare(operations.signalArguments[0][0], "status");
+        compare(backend.stopCount, 0);
+        flow.completeOperation("status", {ok:true, mode:"ap", radio:true});
+        compare(flow.mode, "ap");
+        verify(flow.radioEnabled);
     }
 }

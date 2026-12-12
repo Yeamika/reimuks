@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 from kernel import tool_environment
+from output_paths import build_root
 from board_exports import manifest, relative_path, output_path
 
 
@@ -19,7 +20,7 @@ def main():
     args = parser.parse_args()
     root, description = manifest(args.board.resolve())
     build = description['build']
-    settings = json.loads(args.config.read_text()) if args.config and args.config.exists() else {}
+    settings = json.loads(args.config.read_text()) if args.config else {}
     producers = []
     for producer in build.get('producers', []):
         name = producer['name']
@@ -40,12 +41,13 @@ def main():
         return
     command = list(build['command'])
     output = output_path(root, build['output'], build['output'])
+    environment = tool_environment(build_root(description['board']))
     # Sources, compiler and output are explicit inputs; never invoke services.
     subprocess.run([*command, 'all', 'install', 'CC='+args.cc,
-                    'OUT='+str(output), 'PYTHON='+sys.executable], cwd=root, env=tool_environment(), check=True)
+                    'OUT='+str(output), 'PYTHON='+sys.executable], cwd=root, env=environment, check=True)
     for name, producer_command in producers:
         print('Building hardware producer: '+name, flush=True)
-        subprocess.run(producer_command, cwd=root, env=tool_environment(), check=True)
+        subprocess.run(producer_command, cwd=root, env=environment, check=True)
 
 
 if __name__ == '__main__':

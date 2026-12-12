@@ -1,0 +1,477 @@
+diff --git a/libs/editor/connectioneditorbase.cpp b/libs/editor/connectioneditorbase.cpp
+index b59ac83..60a4d25 100644
+--- a/libs/editor/connectioneditorbase.cpp
++++ b/libs/editor/connectioneditorbase.cpp
+@@ -46,6 +46,8 @@
+ #include <KLocalizedString>
+ #include <KNotification>
+ #include <KUser>
++#include <QDBusConnection>
++#include <QDBusReply>
+ 
+ ConnectionEditorBase::ConnectionEditorBase(const NetworkManager::ConnectionSettings::Ptr &connection, QWidget *parent, Qt::WindowFlags f)
+     : QWidget(parent, f)
+@@ -158,7 +160,15 @@ NMVariantMapMap ConnectionEditorBase::setting() const
+             }
+         }
+     }
+-    return connectionSettings->toMap();
++    auto result = connectionSettings->toMap();
++    const auto wifiKey = QStringLiteral("802-11-wireless");
++    const auto widthKey = QStringLiteral("channel-width");
++    const auto width = settings.value(wifiKey).value(widthKey);
++    if (width.isValid()) {
++        // Preserve the property after the typed NetworkManagerQt round trip.
++        result[wifiKey].insert(widthKey, width);
++    }
++    return result;
+ }
+ 
+ bool ConnectionEditorBase::isInitialized() const
+@@ -213,6 +223,24 @@ void ConnectionEditorBase::initialize()
+         addSettingWidget(wiredSecurity, i18n("802.1x Security"));
+     } else if (type == NetworkManager::ConnectionSettings::Wireless) {
+         auto wifiWidget = new WifiConnectionWidget(m_connection->setting(NetworkManager::Setting::Wireless), this);
++        int savedWidth = 0;
++        const auto wifi = m_connection->setting(NetworkManager::Setting::Wireless).staticCast<NetworkManager::WirelessSetting>();
++        if (wifi->mode() == NetworkManager::WirelessSetting::Ap) {
++            // Read the raw property until NetworkManagerQt exposes it. GetSettings
++            // does not return passwords.
++            const auto profile = NetworkManager::findConnectionByUuid(m_connection->uuid());
++            if (profile) {
++                const auto get = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.NetworkManager"),
++                                                               profile->path(),
++                                                               QStringLiteral("org.freedesktop.NetworkManager.Settings.Connection"),
++                                                               QStringLiteral("GetSettings"));
++                const QDBusReply<NMVariantMapMap> reply = QDBusConnection::systemBus().call(get, QDBus::Block, 500);
++                if (reply.isValid()) {
++                    savedWidth = reply.value().value(QStringLiteral("802-11-wireless")).value(QStringLiteral("channel-width")).toInt();
++                }
++            }
++        }
++        wifiWidget->loadAccessPointOptions(m_connection->interfaceName(), savedWidth);
+         addSettingWidget(wifiWidget, i18n("Wi-Fi"));
+         auto wifiSecurity = new WifiSecurity(m_connection->setting(NetworkManager::Setting::WirelessSecurity),
+                                              m_connection->setting(NetworkManager::Setting::Security8021x).staticCast<NetworkManager::Security8021xSetting>(),
+diff --git a/libs/editor/settings/apchannels.h b/libs/editor/settings/apchannels.h
+new file mode 100644
+index 0000000..4446379
+--- /dev/null
++++ b/libs/editor/settings/apchannels.h
+@@ -0,0 +1,93 @@
++/* SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL */
++
++#pragma once
++
++#include <QList>
++#include <QMap>
++#include <QRegularExpression>
++#include <QString>
++#include <QStringList>
++#include <utility>
++
++namespace AccessPointChannels
++{
++struct Channel {
++    int number;
++    int frequency;
++    QList<int> widths;
++};
++
++inline QList<Channel> parse(const QString &report, bool upper80Unsupported)
++{
++    struct Entry {
++        int number = 0;
++        int frequency = 0;
++        bool blocked = false;
++        QStringList flags;
++    };
++
++    QMap<int, Entry> byFrequency;
++    Entry *current = nullptr;
++    static const QRegularExpression frequencyLine(QStringLiteral(R"(^\*\s+(\d+) MHz \[(\d+)\](.*)$)"));
++    for (const QString &rawLine : report.split(u'\n')) {
++        const QString line = rawLine.trimmed();
++        const auto match = frequencyLine.match(line);
++        if (match.hasMatch()) {
++            const int frequency = match.captured(1).toInt();
++            current = &byFrequency[frequency];
++            current->frequency = frequency;
++            current->number = match.captured(2).toInt();
++            current->blocked = match.captured(3).contains(QStringLiteral("disabled"));
++        } else if (current && (line == QLatin1String("No IR") || line == QLatin1String("Radar detection"))) {
++            // The W202DS AP path does not perform DFS channel availability checks.
++            current->blocked = true;
++        } else if (current && line.startsWith(QLatin1String("Channel widths:"))) {
++            current->flags = line.section(u':', 1).split(u' ', Qt::SkipEmptyParts);
++        }
++    }
++
++    auto allows = [&byFrequency](int frequency, const QString &width) {
++        const auto it = byFrequency.constFind(frequency);
++        return it != byFrequency.cend() && !it->blocked
++            && it->flags.contains(QStringLiteral("20MHz")) && it->flags.contains(width);
++    };
++
++    QList<Channel> result;
++    for (const auto &entry : std::as_const(byFrequency)) {
++        const int freq = entry.frequency;
++        const bool band24 = freq >= 2412 && freq <= 2484;
++        const bool band5 = freq >= 5180 && freq < 5925;
++        if ((!band24 && !band5) || !allows(freq, QStringLiteral("20MHz"))) {
++            continue;
++        }
++        Channel channel{entry.number, freq, {20}};
++        auto allows40 = [&](int offset) {
++            return allows(freq, offset > 0 ? QStringLiteral("HT40+") : QStringLiteral("HT40-"))
++                && allows(freq + offset, QStringLiteral("20MHz"));
++        };
++        if (band24) {
++            if (freq != 2484 && ((freq + 20 < 2484 && allows40(20)) || allows40(-20))) {
++                channel.widths.append(40);
++            }
++        } else {
++            for (int first : {5180, 5260, 5500, 5580, 5660, 5745, 5825}) {
++                const int offset = freq - first;
++                if (offset < 0 || offset > 60 || offset % 20 != 0) {
++                    continue;
++                }
++                if (allows40((offset / 20) % 2 == 0 ? 20 : -20)) {
++                    channel.widths.append(40);
++                }
++                if ((!upper80Unsupported || first != 5745) && allows(first, QStringLiteral("VHT80"))
++                    && allows(first + 20, QStringLiteral("VHT80")) && allows(first + 40, QStringLiteral("VHT80"))
++                    && allows(first + 60, QStringLiteral("VHT80"))) {
++                    channel.widths.append(80);
++                }
++                break;
++            }
++        }
++        result.append(channel);
++    }
++    return result;
++}
++}
+diff --git a/libs/editor/settings/wificonnectionwidget.cpp b/libs/editor/settings/wificonnectionwidget.cpp
+index acf4a45..0dd5276 100644
+--- a/libs/editor/settings/wificonnectionwidget.cpp
++++ b/libs/editor/settings/wificonnectionwidget.cpp
+@@ -9,19 +9,39 @@
+ #include "ui_wificonnectionwidget.h"
+ 
+ #include <KLocalizedString>
++#include <NetworkManagerQt/Manager>
+ #include <NetworkManagerQt/Utils>
++#include <NetworkManagerQt/WirelessDevice>
++#include <QFile>
++#include <QProcess>
++#include <QProcessEnvironment>
+ #include <QRandomGenerator>
++#include <QSignalBlocker>
++#include <QVersionNumber>
+ 
+ WifiConnectionWidget::WifiConnectionWidget(const NetworkManager::Setting::Ptr &setting, QWidget *parent, Qt::WindowFlags f)
+     : SettingWidget(setting, parent, f)
+     , m_ui(new Ui::WifiConnectionWidget)
++    , m_widthLabel(new QLabel(i18n("Channel width:"), this))
++    , m_channelWidth(new QComboBox(this))
+ {
+     m_ui->setupUi(this);
+ 
++    int row = 0;
++    QFormLayout::ItemRole role;
++    m_ui->formLayout->getWidgetPosition(m_ui->channel, &row, &role);
++    m_ui->formLayout->insertRow(row + 1, m_widthLabel, m_channelWidth);
++    m_widthLabel->setBuddy(m_channelWidth);
++    m_channelWidth->setObjectName(QStringLiteral("channelWidth"));
++    m_channelWidth->setToolTip(i18n("Applying changes to a running hotspot briefly disconnects connected devices."));
++
+     connect(m_ui->btnRandomMacAddr, &QPushButton::clicked, this, &WifiConnectionWidget::generateRandomClonedMac);
+     connect(m_ui->SSIDCombo, &SsidComboBox::ssidChanged, this, QOverload<>::of(&WifiConnectionWidget::ssidChanged));
+     connect(m_ui->modeComboBox, QOverload<int>::of(&KComboBox::currentIndexChanged), this, &WifiConnectionWidget::modeChanged);
+     connect(m_ui->band, QOverload<int>::of(&KComboBox::currentIndexChanged), this, &WifiConnectionWidget::bandChanged);
++    connect(m_ui->channel, &QComboBox::currentIndexChanged, this, [this] {
++        fillWidths(m_channelWidth->currentData().toInt());
++    });
+ 
+     // Connect for setting check
+     watchChangedSetting();
+@@ -56,9 +76,7 @@ void WifiConnectionWidget::loadConfig(const NetworkManager::Setting::Ptr &settin
+     m_ui->BSSIDCombo->init(NetworkManager::macAddressAsString(wifiSetting->bssid()), QString::fromUtf8(wifiSetting->ssid()));
+ 
+     m_ui->band->setCurrentIndex(wifiSetting->band());
+-    if (wifiSetting->band() != NetworkManager::WirelessSetting::Automatic) {
+-        m_ui->channel->setCurrentIndex(m_ui->channel->findData(wifiSetting->channel()));
+-    }
++    restoreChannel(wifiSetting->channel());
+ 
+     m_ui->macAddress->init(NetworkManager::Device::Wifi, NetworkManager::macAddressAsString(wifiSetting->macAddress()));
+ 
+@@ -102,7 +120,109 @@ QVariantMap WifiConnectionWidget::setting() const
+ 
+     wifiSetting.setHidden(m_ui->hiddenNetwork->isChecked());
+ 
+-    return wifiSetting.toMap();
++    auto result = wifiSetting.toMap();
++    const int width = m_channelWidth->currentData().toInt();
++    if (wifiSetting.mode() == NetworkManager::WirelessSetting::Ap && wifiSetting.channel() && width > 0) {
++        // NetworkManagerQt 6.13 does not serialize this NetworkManager property.
++        result.insert(QStringLiteral("channel-width"), width);
++    }
++    return result;
++}
++
++void WifiConnectionWidget::loadAccessPointOptions(const QString &interfaceName, int savedWidth)
++{
++    m_interfaceName = interfaceName;
++    if (m_ui->modeComboBox->currentIndex() != NetworkManager::WirelessSetting::Ap) {
++        return;
++    }
++    const int channel = m_ui->channel->currentData().toInt();
++    refreshAccessPointChannels();
++    bandChanged(m_ui->band->currentIndex());
++    restoreChannel(channel);
++    fillWidths(savedWidth, true);
++}
++
++void WifiConnectionWidget::refreshAccessPointChannels()
++{
++    m_apChannels.clear();
++    m_haveApChannels = false;
++    const auto version = NetworkManager::version();
++    if (QVersionNumber::fromString(version) < QVersionNumber(1, 50)) {
++        return;
++    }
++    // An existing interface binding takes priority. With no binding, only
++    // report widths if there is an unambiguous AP-capable radio.
++    QString interfaceName = m_interfaceName;
++    if (interfaceName.isEmpty()) {
++        for (const auto &device : NetworkManager::networkInterfaces()) {
++            const auto wifi = device.objectCast<NetworkManager::WirelessDevice>();
++            if (wifi && wifi->wirelessCapabilities().testFlag(NetworkManager::WirelessDevice::ApCap)
++                && (m_ui->macAddress->hwAddress().isEmpty()
++                    || m_ui->macAddress->hwAddress().compare(wifi->permanentHardwareAddress(), Qt::CaseInsensitive) == 0)) {
++                if (!interfaceName.isEmpty()) {
++                    return;
++                }
++                interfaceName = wifi->interfaceName();
++            }
++        }
++    }
++    if (interfaceName.isEmpty() || interfaceName.contains(u'/')) {
++        return;
++    }
++    QFile phyFile(QStringLiteral("/sys/class/net/%1/phy80211/name").arg(interfaceName));
++    if (!phyFile.open(QIODevice::ReadOnly)) {
++        return;
++    }
++    const QString phy = QString::fromLatin1(phyFile.readAll()).trimmed();
++    static const QRegularExpression phyName(QStringLiteral("^phy[0-9]+$"));
++    if (!phyName.match(phy).hasMatch()) {
++        return;
++    }
++
++    QProcess iw;
++    auto environment = QProcessEnvironment::systemEnvironment();
++    environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
++    iw.setProcessEnvironment(environment);
++    iw.start(QStringLiteral("/usr/sbin/iw"), {QStringLiteral("phy"), phy, QStringLiteral("channels")});
++    if (!iw.waitForFinished(300)) {
++        iw.kill();
++        iw.waitForFinished();
++        return;
++    }
++    if (iw.exitStatus() == QProcess::NormalExit && iw.exitCode() == 0) {
++        const auto report = QString::fromUtf8(iw.readAllStandardOutput());
++        m_haveApChannels = report.contains(QLatin1String("Channel widths:"));
++        // This NetworkManager release miscalculates the 80 MHz center for channels 149–161.
++        m_apChannels = AccessPointChannels::parse(report, version == QLatin1String("1.52.1"));
++    }
++}
++
++void WifiConnectionWidget::restoreChannel(int channel)
++{
++    if (!channel || m_ui->band->currentIndex() == NetworkManager::WirelessSetting::Automatic) {
++        return;
++    }
++    if (m_ui->modeComboBox->currentIndex() == NetworkManager::WirelessSetting::Ap && m_ui->channel->findData(channel) < 0) {
++        m_ui->channel->addItem(i18n("%1 (saved)", channel), channel);
++    }
++    m_ui->channel->setCurrentIndex(m_ui->channel->findData(channel));
++}
++
++void WifiConnectionWidget::fillWidths(int requestedWidth, bool preserveUnavailable)
++{
++    const QSignalBlocker blocker(m_channelWidth);
++    m_channelWidth->clear();
++    m_channelWidth->addItem(i18n("Automatic"), 0);
++    const int channel = m_ui->channel->currentData().toInt();
++    const auto widths = m_ui->channel->currentData(Qt::UserRole + 1).value<QList<int>>();
++    for (int width : widths) {
++        m_channelWidth->addItem(i18n("%1 MHz", width), width);
++    }
++    if (channel && requestedWidth > 0 && preserveUnavailable && m_channelWidth->findData(requestedWidth) < 0) {
++        m_channelWidth->addItem(i18n("%1 MHz (saved)", requestedWidth), requestedWidth);
++    }
++    m_channelWidth->setCurrentIndex(qMax(0, m_channelWidth->findData(requestedWidth)));
++    m_channelWidth->setEnabled(channel && m_channelWidth->count() > 1);
+ }
+ 
+ void WifiConnectionWidget::generateRandomClonedMac()
+@@ -133,6 +253,14 @@ void WifiConnectionWidget::ssidChanged()
+ 
+ void WifiConnectionWidget::modeChanged(int mode)
+ {
++    const bool ap = mode == NetworkManager::WirelessSetting::Ap;
++    const int channel = m_ui->channel->currentData().toInt();
++    const int width = m_channelWidth->currentData().toInt();
++    m_widthLabel->setVisible(ap);
++    m_channelWidth->setVisible(ap);
++    if (ap) {
++        refreshAccessPointChannels();
++    }
+     if (mode == NetworkManager::WirelessSetting::Infrastructure) {
+         m_ui->BSSIDLabel->setVisible(true);
+         m_ui->BSSIDCombo->setVisible(true);
+@@ -148,10 +276,14 @@ void WifiConnectionWidget::modeChanged(int mode)
+         m_ui->channelLabel->setVisible(true);
+         m_ui->channel->setVisible(true);
+     }
++    bandChanged(m_ui->band->currentIndex());
++    restoreChannel(channel);
++    fillWidths(width);
+ }
+ 
+ void WifiConnectionWidget::bandChanged(int band)
+ {
++    const QSignalBlocker blocker(m_ui->channel);
+     m_ui->channel->clear();
+ 
+     if (band == NetworkManager::WirelessSetting::Automatic) {
+@@ -160,10 +292,23 @@ void WifiConnectionWidget::bandChanged(int band)
+         fillChannels((NetworkManager::WirelessSetting::FrequencyBand)band);
+         m_ui->channel->setEnabled(true);
+     }
++    fillWidths(0);
+ }
+ 
+ void WifiConnectionWidget::fillChannels(NetworkManager::WirelessSetting::FrequencyBand band)
+ {
++    if (m_ui->modeComboBox->currentIndex() == NetworkManager::WirelessSetting::Ap) {
++        m_ui->channel->addItem(i18n("Automatic"), 0);
++        if (m_haveApChannels) {
++            for (const auto &channel : std::as_const(m_apChannels)) {
++                if ((band == NetworkManager::WirelessSetting::Bg) == (channel.frequency < 2500)) {
++                    m_ui->channel->addItem(i18n("%1 (%2 MHz, max %3 MHz)", channel.number, channel.frequency, channel.widths.last()), channel.number);
++                    m_ui->channel->setItemData(m_ui->channel->count() - 1, QVariant::fromValue(channel.widths), Qt::UserRole + 1);
++                }
++            }
++            return;
++        }
++    }
+     QList<QPair<int, int>> channels;
+ 
+     if (band == NetworkManager::WirelessSetting::A) {
+diff --git a/libs/editor/settings/wificonnectionwidget.h b/libs/editor/settings/wificonnectionwidget.h
+index edc2280..7251f4b 100644
+--- a/libs/editor/settings/wificonnectionwidget.h
++++ b/libs/editor/settings/wificonnectionwidget.h
+@@ -14,6 +14,10 @@
+ #include <NetworkManagerQt/WirelessSetting>
+ 
+ #include "settingwidget.h"
++#include "apchannels.h"
++
++class QLabel;
++class QComboBox;
+ 
+ namespace Ui
+ {
+@@ -31,6 +35,7 @@ public:
+     ~WifiConnectionWidget() override;
+ 
+     void loadConfig(const NetworkManager::Setting::Ptr &setting) override;
++    void loadAccessPointOptions(const QString &interfaceName, int savedWidth);
+ 
+     QVariantMap setting() const override;
+ 
+@@ -47,6 +52,14 @@ private Q_SLOTS:
+ 
+ private:
+     Ui::WifiConnectionWidget *const m_ui;
++    QLabel *m_widthLabel;
++    QComboBox *m_channelWidth;
++    QString m_interfaceName;
++    bool m_haveApChannels = false;
++    QList<AccessPointChannels::Channel> m_apChannels;
++    void refreshAccessPointChannels();
++    void fillWidths(int requestedWidth, bool preserveUnavailable = false);
++    void restoreChannel(int channel);
+     void fillChannels(NetworkManager::WirelessSetting::FrequencyBand band);
+ };
+ 
+diff --git a/libs/handler.cpp b/libs/handler.cpp
+index c586985..0c3a27e 100644
+--- a/libs/handler.cpp
++++ b/libs/handler.cpp
+@@ -639,6 +639,22 @@ QCoro::Task<void> Handler::removeConnectionInternal(const QString &connection)
+ 
+ QCoro::Task<void> Handler::updateConnection(NetworkManager::Connection::Ptr connection, const NMVariantMapMap &map)
+ {
++    QString runningHotspot;
++    QString hotspotDevice;
++    const bool saveAp = map.value(QStringLiteral("802-11-wireless")).value(QStringLiteral("mode")).toString() == QLatin1String("ap");
++    if (saveAp && connection->settings()->connectionType() == NetworkManager::ConnectionSettings::Wireless) {
++        const auto wifi = connection->settings()->setting(NetworkManager::Setting::Wireless).staticCast<NetworkManager::WirelessSetting>();
++        if (wifi->mode() == NetworkManager::WirelessSetting::Ap) {
++            for (const auto &active : NetworkManager::activeConnections()) {
++                if (active->uuid() == connection->uuid() && active->state() == NetworkManager::ActiveConnection::Activated && active->devices().size() == 1) {
++                    runningHotspot = active->path();
++                    hotspotDevice = active->devices().constFirst();
++                    break;
++                }
++            }
++        }
++    }
++
+     QPointer<Handler> thisGuard(this);
+     QDBusReply<void> reply = co_await connection->update(map);
+     if (!thisGuard) {
+@@ -660,6 +676,14 @@ QCoro::Task<void> Handler::updateConnection(NetworkManager::Connection::Ptr conn
+         notification->setTitle(connection->name());
+         notification->setIconName(QStringLiteral("dialog-information"));
+         notification->sendEvent();
++        if (!runningHotspot.isEmpty()) {
++            const auto active = NetworkManager::findActiveConnection(runningHotspot);
++            if (active && active->state() == NetworkManager::ActiveConnection::Activated) {
++                // One activation request replaces the running instance. NetworkManager
++                // can still ask the KDE secret agent for the existing hotspot password.
++                activateConnection(connection->path(), hotspotDevice, QString());
++            }
++        }
+     }
+     connect(notification, &KNotification::closed, notification, &QObject::deleteLater);
+ }
+@@ -803,19 +827,20 @@ QCoro::Task<void> Handler::createHotspotInternal()
+         NetworkManager::WirelessSecuritySetting::Ptr wifiSecurity =
+             connectionSettings->setting(NetworkManager::Setting::WirelessSecurity).dynamicCast<NetworkManager::WirelessSecuritySetting>();
+         wifiSecurity->setInitialized(true);
++        const auto storage = KWallet::Wallet::isEnabled() ? NetworkManager::Setting::AgentOwned : NetworkManager::Setting::None;
+ 
+         if (useApMode) {
+             // Use WPA2
+             wifiSecurity->setKeyMgmt(NetworkManager::WirelessSecuritySetting::WpaPsk);
+             wifiSecurity->setPsk(Configuration::self().hotspotPassword());
+-            wifiSecurity->setPskFlags(NetworkManager::Setting::AgentOwned);
++            wifiSecurity->setPskFlags(storage);
+         } else {
+             // Use WEP
+             wifiSecurity->setKeyMgmt(NetworkManager::WirelessSecuritySetting::Wep);
+             wifiSecurity->setWepKeyType(NetworkManager::WirelessSecuritySetting::Passphrase);
+             wifiSecurity->setWepTxKeyindex(0);
+             wifiSecurity->setWepKey0(Configuration::self().hotspotPassword());
+-            wifiSecurity->setWepKeyFlags(NetworkManager::Setting::AgentOwned);
++            wifiSecurity->setWepKeyFlags(storage);
+             wifiSecurity->setAuthAlg(NetworkManager::WirelessSecuritySetting::Open);
+         }
+     }

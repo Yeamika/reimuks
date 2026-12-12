@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 CC ?= cc
-REPO := $(abspath ../../../../../../../../)
+REPO := $(abspath ../../../../../../..)
 PYTHON ?= python3
 BOARD ?= $(REPO)/devices/w202ds
 NATIVE_HEADER := $(shell $(PYTHON) "$(REPO)/scripts/board_exports.py" --board "$(BOARD)" --export native-header)
@@ -13,8 +13,8 @@ PROGRAMS := w202-hardware-controls w202-tablet-mode w202-lid-wake w202-tablet-no
 all: $(addprefix $(OUT)/bin/,$(PROGRAMS))
 $(OUT)/bin:
 	mkdir -p "$@"
-$(OUT)/bin/w202-hardware-controls: hardware-controls.c $(COMMON)/session.h $(COMMON)/bus.h $(NATIVE_HEADER) | $(OUT)/bin
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o "$@"
+$(OUT)/bin/w202-hardware-controls: hardware-controls.c ../rotation/bus-name.h $(COMMON)/session.h $(COMMON)/bus.h $(COMMON)/signals.h $(NATIVE_HEADER) | $(OUT)/bin
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -l:libsystemd.so.0 -o "$@"
 $(OUT)/bin/w202-tablet-mode: tablet-mode.c $(COMMON)/bus.h $(NATIVE_HEADER) | $(OUT)/bin
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o "$@"
 $(OUT)/bin/w202-lid-wake: lid-wake.c $(COMMON)/bus.h $(COMMON)/signals.h $(NATIVE_HEADER) | $(OUT)/bin

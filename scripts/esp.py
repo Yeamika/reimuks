@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from kernel import tool_environment
+from output_paths import shared_root
 
 
 def digest(path):
@@ -27,9 +27,10 @@ def create(tree, output, size_mib, tools=None):
         raise ValueError('Output resolves inside the source tree')
     if not 32 <= size_mib <= 2048*1024:
         raise ValueError('ESP size must be between 32 MiB and 2 TiB')
-    env = tool_environment()
-    if tools:
-        env['PATH'] = str(tools.resolve())+os.pathsep+env['PATH']
+    env = dict(os.environ)
+    tools = tools.resolve() if tools else shared_root()/'boot-tools/bin'
+    if tools.is_dir():
+        env['PATH'] = str(tools)+os.pathsep+env['PATH']
     programs = {}
     for name in ('mkfs.fat', 'mcopy', 'mtype', 'fsck.fat'):
         programs[name] = shutil.which(name, path=env['PATH'])

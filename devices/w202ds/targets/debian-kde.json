@@ -10,6 +10,17 @@
     "overlays/w202ds/arm64/hardwarepack2/package.json",
     "de/debian/trixie/arm64/kde/package.json",
     "overlays/w202ds/arm64/kde-ui/package.json",
-    "adapters/w202ds/debian/trixie/arm64/kde/package.json"
+    {
+      "id": "debian-kde-adapter",
+      "receipt": "adapters/w202ds/debian/trixie/arm64/kde-network/package.json",
+      "producer": "devices/w202ds/overlays/w202ds-kde-hardwareuipack/debian-adapter.py",
+      "requires": [
+        "kernel",
+        "distribution",
+        "hardwarepack2",
+        "desktop-kde",
+        "kde-ui"
+      ]
+    }
   ]
 }

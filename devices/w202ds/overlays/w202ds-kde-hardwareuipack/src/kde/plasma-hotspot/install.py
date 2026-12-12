@@ -13,8 +13,8 @@ from patch_applet import patch
 
 SOURCE = Path(__file__).resolve().parent
 sys.path.insert(0, str(SOURCE.parents[6]/'scripts'))
-from output_paths import board_root
-NATIVE = board_root('w202ds')/'device-controls/rootfs/usr/libexec'
+from output_paths import build_root
+NATIVE = build_root('w202ds')/'device-controls/rootfs/usr/libexec'
 BASE = Path("/usr/share/plasma/plasmoids/org.kde.plasma.networkmanagement")
 TARGET = Path.home()/".local/share/plasma/plasmoids/org.kde.plasma.networkmanagement"
 RECORDS = Path(os.environ.get("XDG_STATE_HOME",str(Path.home()/".local/state")))/"w202ds/plasma-hotspot"

@@ -160,6 +160,11 @@ def read_status(path):
     return installed
 
 
+def same_distribution(marker, expected):
+    return isinstance(marker, dict) and all(
+        marker.get(key) == expected[key] for key in ('id', 'backend', 'suite', 'architecture'))
+
+
 def reuse_desktop(root, work, profile, manifest, adapter):
     """Reuse a configured desktop only when the selected closure still matches."""
     from fakeroot_state import relocate
@@ -182,9 +187,13 @@ def reuse_desktop(root, work, profile, manifest, adapter):
                     and (cache_work/'clean-rootfs-v1').is_file()
                     and (cache_work/'dpkg-audit.txt').stat().st_size == 0):
                 return None
-            build.check_rootfs(profile)
+            check_os_release((source/'usr/lib/os-release').read_text(), build.DISTRIBUTION)
             receipt = json.loads(apt.read_text())
-            if receipt['distribution'] != identity(build.DISTRIBUTION):
+            configured = json.loads((cache_work/'distribution.json').read_text())
+            # A preset may use an older desktop installer. The cached root and its
+            # APT receipt must agree; match the selected installer closure below.
+            if (receipt['distribution'] != configured
+                    or not same_distribution(configured, identity(build.DISTRIBUTION))):
                 return None
             for name, digest in archives.items():
                 if adapter_hashes.get(name) == digest:
@@ -212,7 +221,11 @@ def reuse_desktop(root, work, profile, manifest, adapter):
               flush=True)
         try:
             subprocess.run(['cp', '--archive', '--reflink=auto', '--', source, candidate], check=True)
-            relocate(ownership, work/'base.state', source, candidate)
+            try:
+                relocate(ownership, work/'base.state', source, candidate)
+            except ValueError:
+                print(f'Ignoring the {profile} cache because its saved ownership is stale', flush=True)
+                return None
             for name in ('usr/lib/reimuks/distribution.json',
                          'usr/lib/systemd/system/reimuks-ssh-hostkeys.service',
                          'etc/systemd/system/ssh.service.d/10-hostkeys.conf'):
@@ -235,6 +248,28 @@ def package_state(work):
             raise ValueError(f'Package {name} is not configured for this rootfs')
         values[name] = version
     return values
+
+
+def verify_password_metadata(raw):
+    """Check the Debian archive metadata that unprivileged PAM relies on."""
+    with tarfile.open(raw, 'r:') as archive:
+        names = {'etc/group', 'etc/shadow', 'usr/sbin/unix_chkpwd'}
+        entries = {}
+        for entry in archive:
+            name = entry.name.removeprefix('./')
+            if name in names:
+                entries[name] = entry
+                if entries.keys() == names:
+                    break
+        if entries.keys() != names or not all(entry.isfile() for entry in entries.values()):
+            raise ValueError('Debian rootfs is missing regular PAM password files')
+        groups = archive.extractfile(entries['etc/group']).read().decode().splitlines()
+        shadow_gid = next((int(line.split(':')[2]) for line in groups if line.startswith('shadow:')), None)
+        shadow = entries['etc/shadow']
+        helper = entries['usr/sbin/unix_chkpwd']
+        if (not shadow_gid or (shadow.uid, shadow.gid, shadow.mode) != (0, shadow_gid, 0o640)
+                or (helper.uid, helper.gid, helper.mode) != (0, shadow_gid, 0o2755)):
+            raise ValueError('Debian rootfs lost the shadow group or mode for PAM password verification')
 
 
 def materialize(target, packages, spec, device_path, output):
@@ -272,6 +307,7 @@ def materialize(target, packages, spec, device_path, output):
                 '--exclude=./run/*', '--exclude=./tmp/*', '--exclude=./work',
                 '--exclude=./host-rootfs', '-cf', raw, '-C', root, '.',
             ], check=True)
+            verify_password_metadata(raw)
             private = [payload(files) for _, data, files in packages.values() if data.get('private')]
             candidate = scratch/'rootfs.tar.gz'
             if private or device_path:
@@ -318,10 +354,7 @@ def install(root, work, target, packages, spec, profile):
     # The digest covers the entire distribution configuration, including
     # unrelated desktop/app choices. Match the runtime family and let offline
     # APT and dpkg verify exact dependencies across independent build revisions.
-    def same_distribution(marker):
-        return isinstance(marker, dict) and all(
-            marker.get(key) == expected[key] for key in ('id', 'backend', 'suite', 'architecture'))
-    if not same_distribution(marker):
+    if not same_distribution(marker, expected):
         raise ValueError('Distribution base does not match this preset')
     check_os_release((root/'usr/lib/os-release').read_text(), build.DISTRIBUTION)
     provenance = {spec['base']: marker}
@@ -336,7 +369,7 @@ def install(root, work, target, packages, spec, profile):
         bundle = work/name
         unpack_installer(payload(inputs(name)), bundle)
         manifest = json.loads((bundle/'manifest.json').read_text())
-        if not same_distribution(manifest.get('distribution')):
+        if not same_distribution(manifest.get('distribution'), expected):
             raise ValueError(f'{name}: bundle was built for a different distribution')
         provenance[name] = manifest['distribution']
         requested = manifest.get('requested', [])
@@ -439,7 +472,7 @@ DPkg::Options { "--force-confdef"; "--force-confold"; };
     return {'packages': len(installed), 'startup_checks': len(report['commands'])}
 
 
-def assemble(config, root, output, *, device_root, board=None, plan=False, app_overlays=(),
+def assemble(config, root, output, *, build_root, device_input_root, board=None, plan=False, app_overlays=(),
              user_overlays=(), user_input_root=None, clean=False):
     output = output.expanduser().absolute()
     if not output.name.endswith('.tar.gz'):
@@ -448,7 +481,7 @@ def assemble(config, root, output, *, device_root, board=None, plan=False, app_o
                    user_input_root=user_input_root)
     old_output = output.exists() or output.is_symlink()
     if clean:
-        targets = device_root.resolve()/'artifacts/targets'
+        targets = build_root.resolve()/'artifacts/targets'
         if output.parent != targets or targets.resolve() != targets:
             raise ValueError('--clean is limited to the board build output directory')
         if old_output and (output.is_symlink() or not output.is_file()):
@@ -456,13 +489,13 @@ def assemble(config, root, output, *, device_root, board=None, plan=False, app_o
         if old_output and not plan:
             # Check that all selected inputs resolve before deleting a previous result.
             with resolve_layers(config, root, plan=True, **options) as layers:
-                layout(layers[0], layers[1], device_root.resolve())
+                layout(layers[0], layers[1], device_input_root.resolve())
             output.unlink()
     elif old_output and not plan:
         raise ValueError(f'Output already exists: {output}; use a new --output or --clean with a preset')
     with resolve_layers(config, root, plan=plan, **options) as layers:
         target, packages, planned = layers
-        spec, device_path = layout(target, packages, device_root.resolve())
+        spec, device_path = layout(target, packages, device_input_root.resolve())
         result = write_target(target, packages, None, plan=True, planned=planned)
         result.update(format='rootfs', output=str(output),
                       private=bool(result['private'] or device_path))
