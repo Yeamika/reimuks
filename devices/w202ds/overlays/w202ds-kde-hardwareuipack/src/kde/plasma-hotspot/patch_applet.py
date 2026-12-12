@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Apply the W202DS hotspot flow to the supported Plasma NM structure in a private applet copy."""
 from pathlib import Path
+from shutil import copy2
 
 
 def replace_once(text, before, after):
@@ -30,6 +31,11 @@ def patch(root):
     text = replace_once(text, "    Timer {\n        id: scanTimer\n",
         """    PlasmaNM.WirelessStatus {
         id: hotspotWirelessStatus
+    }
+
+    CellularTrayStatus {
+        id: cellularTrayStatus
+        active: hotspotSwitcher.accessPointActive
     }
 
     HotspotSwitcher {
@@ -89,7 +95,32 @@ def patch(root):
     text = replace_once(text, "onTriggered: handler.requestScan()", "onTriggered: mainWindow.requestWifiScan()")
     text = replace_once(text, "onTriggered: checked => {handler.enableWireless(checked)}",
         "onTriggered: checked => {hotspotSwitcher.setRadio(checked)}")
+    text = replace_once(
+        text,
+        '    toolTipMainText: i18n("Networks")\n'
+        '    toolTipSubText: {\n'
+        '        const activeConnections = networkStatus.activeConnections;\n',
+        '    toolTipMainText: hotspotSwitcher.accessPointActive ? i18n("Mobile Broadband") : i18n("Networks")\n'
+        '    toolTipSubText: {\n'
+        '        const connections = networkStatus.activeConnections;\n'
+        '        const activeConnections = hotspotSwitcher.accessPointActive\n'
+        '            ? [cellularTrayStatus.summary, connections].filter(Boolean).join("\\n")\n'
+        '            : connections;\n',
+    )
+    text = replace_once(
+        text,
+        '    Plasmoid.busy: connectionIconProvider.connecting\n'
+        '    Plasmoid.icon: inPanel ? connectionIconProvider.connectionIcon + "-symbolic" : connectionIconProvider.connectionTooltipIcon\n',
+        '    Plasmoid.busy: connectionIconProvider.connecting && !hotspotSwitcher.accessPointActive\n'
+        '    Plasmoid.icon: {\n'
+        '        if (hotspotSwitcher.accessPointActive) {\n'
+        '            return cellularTrayStatus.iconName;\n'
+        '        }\n'
+        '        return inPanel ? connectionIconProvider.connectionIcon + "-symbolic" : connectionIconProvider.connectionTooltipIcon;\n'
+        '    }\n',
+    )
     path.write_text(text)
+    copy2(Path(__file__).with_name("CellularTrayStatus.qml"), ui / "CellularTrayStatus.qml")
 
     path = ui / "PopupDialog.qml"
     text = replace_once(path.read_text(), "                handler.requestScan();", "                deferredScan.restart();")

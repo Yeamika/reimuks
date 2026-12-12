@@ -38,7 +38,7 @@ def bundle(pool, seed, output, distribution, architecture):
         if KERNEL_RUNTIME+'.deb' not in records or PACK2+'.deb' in records:
             raise ValueError('Expected the shared kernel runtime and separate Pack2 sources')
         pack2 = adapt(receipt, export, name=PACK2, kind='hardwarepack2', architecture=architecture,
-                      depends=[KERNEL_RUNTIME, 'pkexec', 'upower'])
+                      depends=[KERNEL_RUNTIME, 'iw', 'pkexec', 'python3', 'upower'])
         records[pack2['file']] = pack2['sha256']
         (export/'package.json').write_text(json.dumps(dict(
             schema=1, id='debian-hardware-adapter', **target,

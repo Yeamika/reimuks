@@ -129,6 +129,7 @@
         "multi-user.target.wants/w202-hall-input.service": "w202-hall-input.service",
         "multi-user.target.wants/ModemManager.service": "ModemManager.service",
         "timers.target.wants/w202-wifi-recover.timer": "w202-wifi-recover.timer",
+        "multi-user.target.wants/w202-hotspot-keep-awake.service": "w202-hotspot-keep-awake.service",
         "multi-user.target.wants/iio-sensor-proxy.service": "iio-sensor-proxy.service"
       },
       "control_artifacts": [
@@ -152,7 +153,11 @@
           "etc/environment.d/60-w202-video.conf",
           "usr/lib/aarch64-linux-gnu/dri/v4l2_request_drv_video.so",
           "usr/lib/systemd/system/w202-wifi-recover.service",
-          "usr/lib/systemd/system/w202-wifi-recover.timer"
+          "usr/lib/systemd/system/w202-wifi-recover.timer",
+          "usr/lib/systemd/system/w202-hotspot-keep-awake.service"
+        ],
+        "executables": [
+          "usr/libexec/w202-hotspot-keep-awake"
         ],
         "contains": {
           "etc/environment.d/60-w202-video.conf": [
@@ -160,7 +165,8 @@
           ]
         },
         "symlinks": [
-          "etc/systemd/system/multi-user.target.wants/iio-sensor-proxy.service"
+          "etc/systemd/system/multi-user.target.wants/iio-sensor-proxy.service",
+          "etc/systemd/system/multi-user.target.wants/w202-hotspot-keep-awake.service"
         ]
       }
     }

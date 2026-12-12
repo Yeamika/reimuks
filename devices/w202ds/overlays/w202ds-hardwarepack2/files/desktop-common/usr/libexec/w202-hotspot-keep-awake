@@ -1,0 +1,77 @@
+#!/usr/bin/python3
+
+import subprocess
+import time
+
+
+POLL_SECONDS = 2
+DISCONNECT_GRACE_SECONDS = 6
+
+
+def read_wifi(*arguments):
+    try:
+        return subprocess.check_output(
+            ["/usr/sbin/iw", "dev", "wlan0", *arguments],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return ""
+
+
+def hotspot_has_clients():
+    interface = read_wifi("info")
+    if not any(line.split() == ["type", "AP"] for line in interface.splitlines()):
+        return False
+
+    stations = read_wifi("station", "dump")
+    return any(line.startswith("Station ") for line in stations.splitlines())
+
+
+def inhibit_sleep():
+    # Closing the pipe lets cat exit and releases systemd-inhibit's lock.
+    return subprocess.Popen(
+        [
+            "/usr/bin/systemd-inhibit",
+            "--what=sleep",
+            "--mode=block",
+            "--no-ask-password",
+            "--who=W202DS Wi-Fi hotspot",
+            "--why=A device is connected to the Wi-Fi hotspot",
+            "/usr/bin/cat",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def monitor():
+    inhibitor = None
+    last_client_seen = 0.0
+
+    try:
+        while True:
+            clients_present = hotspot_has_clients()
+            now = time.monotonic()
+            if clients_present:
+                last_client_seen = now
+                if inhibitor is None:
+                    inhibitor = inhibit_sleep()
+
+            if inhibitor is not None:
+                if inhibitor.poll() is not None:
+                    raise RuntimeError("The hotspot sleep inhibitor exited unexpectedly")
+                if now - last_client_seen >= DISCONNECT_GRACE_SECONDS:
+                    inhibitor.stdin.close()
+                    inhibitor.wait(timeout=5)
+                    inhibitor = None
+
+            time.sleep(POLL_SECONDS)
+    finally:
+        if inhibitor is not None:
+            inhibitor.stdin.close()
+
+
+if __name__ == "__main__":
+    monitor()
